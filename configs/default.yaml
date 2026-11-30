@@ -35,6 +35,15 @@ training:
   chunk_size_samples: 12000
   hidden_features: 128
   length_head_mode: mean
+  head_type: legacy
+  # Opt in with head_type=tcn, length_head_mode=sum, and valid s_local per read.
+  length_head_type: sum_mean_duration
+  poly_stride: 6
+  rate_beta: 0.25
+  init_alpha: 0.83
+  use_exit_bias: false
+  b_exit_max: 10.0
+  s_local_clamp: [4.0, 60.0]
   dropout: 0.0
   learning_rate: 0.001
   weight_decay: 0.0

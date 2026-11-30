@@ -14,7 +14,11 @@ from tqdm import tqdm
 from holypoly.models.model import HolypolyModel
 from holypoly.models.poly_heads import ReadStatus
 from holypoly.training.data import PolyTrainingBatch
-from holypoly.training.engine import require_single_cuda_device
+from holypoly.training.engine import (
+    _batch_to_device,
+    _forward_batch,
+    require_single_cuda_device,
+)
 from holypoly.training.evaluate import status_agreement_metrics
 
 
@@ -88,9 +92,7 @@ def extract_status_features(
     try:
         with torch.no_grad():
             for batch in tqdm(batches, desc=description, disable=description is None):
-                output = model(
-                    batch.signal.to(device), batch.raw_padding_mask.to(device)
-                )
+                output = _forward_batch(model, _batch_to_device(batch, device))
                 lengths.append(output.length.length_nt.detach().cpu())
                 targets.append(batch.status_targets.cpu())
     finally:

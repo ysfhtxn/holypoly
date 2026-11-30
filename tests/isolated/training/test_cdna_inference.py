@@ -99,6 +99,24 @@ def test_bam_candidates_keep_absent_ambiguous_reverse_and_mapping_failures(
     assert "not_clipped" in rows[0]["failure_reason"]
 
 
+def test_whole_read_timing_uses_the_full_basecall_in_both_directions(
+    tmp_path: Path,
+) -> None:
+    """Collect whole-read timings even for reads without a terminal candidate."""
+    path = tmp_path / "synthetic.bam"
+    _bam(path)
+    args = _args()
+    args.use_timing_reference = True
+    rows = candidate_rows(path, args, whole_read_timing=True)
+    for row in rows[:2]:
+        assert row["called_bases"] == 32
+        assert row["called_start_sample"] == 0
+        assert row["called_end_sample"] == 192
+        assert row["reference_samples_per_base"] == 6
+    assert rows[2]["reference_available"] == 1 and rows[2]["status"] == "no_candidate"
+    assert rows[3]["reference_status"] == "missing_move_tags"
+
+
 def test_inference_preserves_raw_lengths_masks_and_model_parameters(
     tmp_path: Path,
 ) -> None:

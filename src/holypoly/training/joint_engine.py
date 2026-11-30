@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Sequence, Sized
 from dataclasses import asdict
 from typing import Any
@@ -168,8 +169,12 @@ def train_joint_epoch(
     profile_result: dict[str, object] | None = None,
 ) -> tuple[EpochResult, dict[str, Any]]:
     """Prefetch independent CPU streams while keeping joint GPU updates ordered."""
-    use_sequences = model.unfreeze_last_layers > 0 or monitor_frozen_sequences
-    if not use_sequences:
+    if not math.isfinite(lambda_basecall) or lambda_basecall < 0:
+        raise ValueError("lambda_basecall must be finite and nonnegative")
+    use_sequences = lambda_basecall > 0 and (
+        model.unfreeze_last_layers > 0 or monitor_frozen_sequences
+    )
+    if not use_sequences and lambda_basecall > 0:
         _require_frozen_basecaller(model)
     with (
         ordered_prefetch(length_batches, prefetch_batches) as lengths,
@@ -255,6 +260,7 @@ def _train_joint_epoch(
                 device_batch.signal,
                 device_batch.raw_padding_mask,
                 timing_reference=device_batch.timing_reference,
+                s_local=device_batch.s_local,
                 measure=profiler.measure,
             )
             with profiler.measure("auxiliary_loss_backward"):
@@ -284,7 +290,7 @@ def _train_joint_epoch(
                             example,
                             device,
                         )
-                        if model.unfreeze_last_layers:
+                        if lambda_basecall > 0 and model.unfreeze_last_layers:
                             (lambda_basecall * value / len(examples)).backward()
                         detached = value.detach().double()
                         total = detached if total is None else total + detached
@@ -322,7 +328,9 @@ def _train_joint_epoch(
     if total is not None:
         sequence["basecalling_loss"] = float(total) / count
     else:
-        sequence["sequence_metrics_source"] = "disabled_frozen"
+        sequence["sequence_metrics_source"] = (
+            "disabled_zero_weight" if lambda_basecall == 0 else "disabled_frozen"
+        )
     return accumulator.result(global_step), sequence
 
 

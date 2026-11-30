@@ -90,6 +90,7 @@ class PolyTrainingRecord:
     model_input_samples: int | None = None
     head_excluded: bool = False
     head_boundary_sample: int | None = None
+    s_local: float | None = None  # samples/nt from independent ordinary sequence
 
     @property
     def chunk_length_samples(self) -> int:
@@ -127,6 +128,7 @@ class PolyTrainingBatch:
     status_targets: Tensor
     read_ids: tuple[str, ...]
     timing_reference: Tensor | None = None
+    s_local: Tensor | None = None  # float32 [B], samples/nt, never a length label
 
 
 class SignalReader(Protocol):
@@ -350,6 +352,8 @@ def collate_poly_training_examples(
     *,
     supervise_status: bool = False,
     timing_references: Mapping[str, tuple[float, float, float]] | None = None,
+    local_speeds: Mapping[str, float] | None = None,
+    require_s_local: bool = False,
 ) -> PolyTrainingBatch:
     """Collate inputs; optionally use manifest status independently of location.
 
@@ -391,6 +395,14 @@ def collate_poly_training_examples(
         LOCATION_IGNORE_INDEX,
     )
     signal = torch.stack([example.signal for example in examples]).unsqueeze(1)
+    if require_s_local:
+        validate_local_speeds([example.record for example in examples], local_speeds)
+    speeds = [
+        local_speeds[example.record.read_id]
+        if local_speeds is not None
+        else example.record.s_local
+        for example in examples
+    ]
     return PolyTrainingBatch(
         signal=signal,
         raw_padding_mask=padding_mask,
@@ -416,7 +428,37 @@ def collate_poly_training_examples(
             if timing_references is not None
             else None
         ),
+        s_local=(
+            torch.tensor(
+                [math.nan if value is None else value for value in speeds],
+                dtype=torch.float32,
+            )
+            if require_s_local or any(value is not None for value in speeds)
+            else None
+        ),
     )
+
+
+def validate_local_speeds(
+    records: Sequence[PolyTrainingRecord],
+    local_speeds: Mapping[str, float] | None = None,
+) -> None:
+    """Fail before signal loading if any selected speed is missing or invalid.
+
+    An explicitly supplied audited speed table takes precedence over manifest
+    s_local. No fallback, imputation, label-derived speed, or filtering occurs.
+    """
+    for record in records:
+        value = (
+            local_speeds.get(record.read_id)
+            if local_speeds is not None
+            else record.s_local
+        )
+        if value is None or not math.isfinite(value) or value <= 0:
+            raise ValueError(
+                f"s_local for read {record.read_id!r} must be finite and positive "
+                "in samples/nt; gated_rate_integral does not impute missing speeds"
+            )
 
 
 def _location_targets_for_record(
@@ -508,6 +550,11 @@ def _parse_manifest_row(
             model_input_samples=_optional_int(row, "model_input_samples", context),
             head_excluded=_optional_bool(row, "head_excluded", context) is True,
             head_boundary_sample=_optional_int(row, "head_boundary_sample", context),
+            s_local=(
+                _optional_float(row, "s_local", context)
+                if (row.get("s_local") or "").strip()
+                else None
+            ),
         )
     except ValueError as error:
         raise ValueError(

@@ -6,7 +6,8 @@ if [[ $# -eq 0 || "$1" == "--help" ]]; then
 Usage: GPU_ID=<gpu> bash scripts/run_joint_training.sh --dataset-dir <dataset> [config.yaml] [--resume] [--dry-run]
        bash scripts/run_joint_training.sh <length-manifest> <sequence-manifest> [config.yaml] [--resume] [--dry-run]
 Dataset directories and manifest paths are relative to work_root.
-Directory mode checks completed head-poly, strict-poly-candidate, and head-free QC builds.
+Directory mode checks completed head-poly, strict-poly-candidate, head-free QC,
+whole-read timing, and length-generalization datasets.
 It uses the recorded chunk size and requires GPU_ID. Two-manifest mode defaults to GPU_ID=0.
 Defaults: Huber(delta=10), EPOCHS=5 BATCH_SIZE=32 SEQUENCE_BATCH_SIZE=1
           EVAL_BATCH_SIZE=<BATCH_SIZE if set, otherwise 4> (test inference only)
@@ -19,13 +20,14 @@ Defaults: Huber(delta=10), EPOCHS=5 BATCH_SIZE=32 SEQUENCE_BATCH_SIZE=1
 Length + weak status + native basecalling losses are enabled by default; location stays off.
 Optional: STATUS_SUPERVISION=0 is for explicit two-loss ablations.
           HEAD_TYPE defaults to legacy (sum pooling); QC directories default to tcn.
-          TCN has 128 channels and no timing fusion.
+          TCN has 128 channels. Whole-read timing datasets enable TCN timing by default.
           TCN_LENGTH_SUM_SCALE=0.001 (fixed positive multiplier before TCN length MLP).
           TCN_LENGTH_FEATURES=sum_mean_duration (default) or sum (old TCN checkpoints).
           LAMBDA_LENGTH=1 LAMBDA_STATUS=1 HUBER_DELTA_NT=10 (config weights if unset).
 Optional: INITIALIZE_FROM=<compatible frozen sum/Huber checkpoint>, EXPERIMENT_ID.
-          QC directory mode disallows INITIALIZE_FROM and RESUME_FROM.
-          USE_TIMING_REFERENCE=0 (default); set 1 with TIMING_REFERENCE_MANIFEST=<table.tsv>.
+          QC and length-generalization directories disallow INITIALIZE_FROM and RESUME_FROM.
+          USE_TIMING_REFERENCE=0 turns timing off. For explicit inputs, set 1
+          with TIMING_REFERENCE_MANIFEST=<table.tsv> to enable timing.
           Timing tables must be prepared separately; no automatic BAM scan.
 Resume: RESUME=1 or --resume; requires EXPERIMENT_ID=<existing-run> and no INITIALIZE_FROM.
         EPOCHS is the target TOTAL epoch count, greater than the saved epoch.
@@ -109,7 +111,7 @@ if [[ -n "$DATASET_DIR" ]]; then
   SEQUENCE_MANIFEST="$DATASET_DIR/$TRAINING_SUBDIR/sequence/sequence_manifest.tsv"
   if [[ "$DATASET_WORKFLOW" != head-poly-dataset ]]; then
     if [[ -n "${INITIALIZE_FROM:-}" || -n "${RESUME_FROM:-}" ]]; then
-      echo "QC dataset directory mode requires a fresh run or --resume with its matching experiment" >&2
+      echo "$DATASET_WORKFLOW dataset directory mode requires a fresh run or --resume with its matching experiment" >&2
       exit 2
     fi
     HEAD_TYPE="${HEAD_TYPE:-tcn}"
@@ -118,6 +120,14 @@ if [[ -n "$DATASET_DIR" ]]; then
     case "$DATASET_WORKFLOW" in
       strict-poly-candidate-v1) RUN_PREFIX="strict-poly-$HEAD_TYPE-context-unfreeze${UNFREEZE_LAST_LAYERS:-1}" ;;
       head-free-platform-qc-v1) RUN_PREFIX="head-free-platform-qc-$HEAD_TYPE-unfreeze${UNFREEZE_LAST_LAYERS:-1}" ;;
+      length-generalization-v1) RUN_PREFIX="length-generalization-$HEAD_TYPE" ;;
+      head-free-platform-qc-whole-read-timing-v1)
+        RUN_PREFIX="head-free-qc-whole-read-$HEAD_TYPE-unfreeze${UNFREEZE_LAST_LAYERS:-1}"
+        USE_TIMING_REFERENCE="${USE_TIMING_REFERENCE:-1}"
+        if [[ "$USE_TIMING_REFERENCE" == 1 ]]; then
+          TIMING_REFERENCE_MANIFEST="${TIMING_REFERENCE_MANIFEST:-$DATASET_DIR/$TRAINING_SUBDIR/timing/whole_read_timing.tsv}"
+        fi
+        ;;
     esac
   fi
   printf 'Verified %s dataset at %s (head %s, %s samples, physical GPU %s)\n' \
@@ -135,6 +145,24 @@ ARGS=(--config "$CONFIG" --manifest "$MANIFEST" --sequence-manifest "$SEQUENCE_M
   --sequence-batch-size "${SEQUENCE_BATCH_SIZE:-1}" --unfreeze-last-layers "${UNFREEZE_LAST_LAYERS:-1}"
   --head-learning-rate "${HEAD_LEARNING_RATE:-0.001}" --encoder-learning-rate "${ENCODER_LEARNING_RATE:-0.00001}"
   --lambda-basecall "${LAMBDA_BASECALL:-0.1}" --random-seed "${SEED:-20260923}")
+# Explicit environment options override YAML; omission preserves saved defaults.
+for option in LENGTH_HEAD_TYPE POLY_STRIDE RATE_BETA INIT_ALPHA B_EXIT_MAX; do
+  if [[ -n "${!option:-}" ]]; then
+    flag="${option,,}"
+    ARGS+=("--${flag//_/-}" "${!option}")
+  fi
+done
+if [[ -n "${S_LOCAL_CLAMP:-}" ]]; then
+  read -r -a SPEED_BOUNDS <<< "$S_LOCAL_CLAMP"
+  if [[ ${#SPEED_BOUNDS[@]} != 2 ]]; then echo "S_LOCAL_CLAMP requires min max" >&2; exit 2; fi
+  ARGS+=(--s-local-clamp "${SPEED_BOUNDS[@]}")
+fi
+case "${USE_EXIT_BIAS:-}" in
+  "") ;;
+  0) ARGS+=(--no-use-exit-bias) ;;
+  1) ARGS+=(--use-exit-bias) ;;
+  *) echo "USE_EXIT_BIAS must be 0 or 1" >&2; exit 2 ;;
+esac
 if [[ -n "$CHUNK_SIZE_SAMPLES" ]]; then ARGS+=(--chunk-size-samples "$CHUNK_SIZE_SAMPLES"); fi
 case "${STATUS_SUPERVISION:-1}" in
   0) ARGS+=(--no-supervise-status) ;;
@@ -146,6 +174,10 @@ if [[ -n "${LAMBDA_STATUS:-}" ]]; then ARGS+=(--lambda-status "$LAMBDA_STATUS");
 ARGS+=(--huber-delta-nt "${HUBER_DELTA_NT:-10}")
 if [[ -n "${INITIALIZE_FROM:-}" ]]; then ARGS+=(--initialize-from "$INITIALIZE_FROM"); fi
 TIMING_EVAL_ARGS=()
+if [[ -n "${S_LOCAL_MANIFEST:-}" ]]; then
+  ARGS+=(--s-local-manifest "$S_LOCAL_MANIFEST")
+  TIMING_EVAL_ARGS+=(--s-local-manifest "$S_LOCAL_MANIFEST")
+fi
 case "${USE_TIMING_REFERENCE:-0}" in
   0) if [[ -n "${TIMING_REFERENCE_MANIFEST:-}" ]]; then echo "TIMING_REFERENCE_MANIFEST requires USE_TIMING_REFERENCE=1" >&2; exit 2; fi ;;
   1)

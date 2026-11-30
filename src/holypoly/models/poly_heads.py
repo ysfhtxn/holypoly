@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, fields
 from enum import IntEnum
 from typing import Any
 
@@ -13,6 +14,7 @@ from torch import Tensor, nn
 from holypoly.models.length_head_config import (
     DEFAULT_TCN_LENGTH_FEATURES,
     DEFAULT_TCN_LENGTH_SUM_SCALE,
+    validate_length_head_type,
 )
 
 BONITO_V5_STRIDE = 6
@@ -51,13 +53,56 @@ class PolyLocationOutput:
     padding_mask: Tensor
 
 
+class _OutputMapping(Mapping[str, Any]):
+    """Expose dictionary access while preserving the existing dataclass API."""
+
+    def __getitem__(self, key: str) -> Any:
+        if key in {field.name for field in fields(self)}:  # type: ignore[arg-type]
+            return getattr(self, key)
+        length = getattr(self, "length", None)
+        if length is not None and key in length.diagnostics:
+            return length.diagnostics[key]
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        yield from (field.name for field in fields(self))  # type: ignore[arg-type]
+        length = getattr(self, "length", None)
+        if length is not None:
+            yield from length.diagnostics
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+
 @dataclass(frozen=True)
-class PolyLengthOutput:
+class PolyLengthOutput(_OutputMapping):
     """Non-negative length estimate and explicit read-level status."""
 
     length_nt: Tensor
     status_logits: Tensor
     predicted_length_nt: Tensor
+    frame_poly_prob: Tensor | None = None
+    frame_rate: Tensor | None = None
+    raw_integral_len: Tensor | None = None
+    alpha: Tensor | None = None
+    b_exit: Tensor | None = None
+    valid_mask: Tensor | None = None
+
+    @property
+    def diagnostics(self) -> dict[str, Tensor]:
+        """Return integral diagnostics only when this head computed them."""
+        return {
+            name: value
+            for name in (
+                "frame_poly_prob",
+                "frame_rate",
+                "raw_integral_len",
+                "alpha",
+                "b_exit",
+                "valid_mask",
+            )
+            if (value := getattr(self, name)) is not None
+        }
 
 
 @dataclass(frozen=True)
@@ -72,7 +117,7 @@ class PolyInterval:
 
 
 @dataclass(frozen=True)
-class BonitoMultiTaskOutput:
+class BonitoMultiTaskOutput(_OutputMapping):
     """Unchanged Bonito scores plus auxiliary head outputs."""
 
     basecall_scores: Tensor
@@ -83,7 +128,7 @@ class BonitoMultiTaskOutput:
 
 
 @dataclass(frozen=True)
-class PolyAuxiliaryOutput:
+class PolyAuxiliaryOutput(_OutputMapping):
     """Poly-only predictions, without allocating unused CRF scores."""
 
     encoder_features: Tensor
@@ -487,6 +532,13 @@ class BonitoV5MultiTaskModel(nn.Module):
         head_type: str = "legacy",
         tcn_length_sum_scale: float = DEFAULT_TCN_LENGTH_SUM_SCALE,
         tcn_length_features: str = DEFAULT_TCN_LENGTH_FEATURES,
+        length_head_type: str = "sum_mean_duration",
+        poly_stride: int = BONITO_V5_STRIDE,
+        rate_beta: float = 0.25,
+        init_alpha: float = 0.83,
+        use_exit_bias: bool = False,
+        b_exit_max: float = 10.0,
+        s_local_clamp: tuple[float, float] = (4.0, 60.0),
     ) -> None:
         super().__init__()
         self.basecaller = basecaller
@@ -498,14 +550,24 @@ class BonitoV5MultiTaskModel(nn.Module):
         )
 
         self.head_type = validate_head_type(head_type)
+        self.length_head_type = validate_length_head_type(length_head_type)
+        if self.length_head_type == "gated_rate_integral":
+            if self.head_type != "tcn" or use_timing_reference:
+                raise ValueError(
+                    "gated_rate_integral requires TCN without timing residual"
+                )
+            if poly_stride != BONITO_V5_STRIDE:
+                raise ValueError(
+                    "poly_stride must match the supported Bonito v5 stride=6"
+                )
         if self.head_type == "tcn":
             if hidden_features != 128 or dropout != 0.0:
                 raise ValueError(
                     "tcn requires hidden_features=128 and projection dropout=0; "
                     "TCN block dropout is fixed at 0.1"
                 )
-            if length_head_mode != "sum" or use_timing_reference:
-                raise ValueError("tcn requires sum pooling and no timing reference")
+            if length_head_mode != "sum":
+                raise ValueError("tcn requires sum pooling")
             from holypoly.models.tcn_heads import TCNLocationHead
 
             self.location_head = TCNLocationHead(input_features)
@@ -528,6 +590,14 @@ class BonitoV5MultiTaskModel(nn.Module):
                 input_features,
                 tcn_length_sum_scale=tcn_length_sum_scale,
                 tcn_length_features=tcn_length_features,
+                use_timing_reference=use_timing_reference,
+                length_head_type=length_head_type,
+                poly_stride=poly_stride,
+                rate_beta=rate_beta,
+                init_alpha=init_alpha,
+                use_exit_bias=use_exit_bias,
+                b_exit_max=b_exit_max,
+                s_local_clamp=s_local_clamp,
             )
         elif use_timing_reference:
             from holypoly.models.timing_head import TimingReferenceLengthHead
@@ -571,6 +641,8 @@ class BonitoV5MultiTaskModel(nn.Module):
         raw_padding_mask: Tensor | None = None,
         *,
         timing_reference: Tensor | None = None,
+        s_local: Tensor | None = None,
+        force_zero_exit_bias: bool = False,
     ) -> BonitoMultiTaskOutput:
         """Return original CRF scores plus auxiliary predictions."""
         if timing_reference is not None and not self.use_timing_reference:
@@ -587,7 +659,12 @@ class BonitoV5MultiTaskModel(nn.Module):
         )
         basecall_scores = encoder.crf(features)
         auxiliary = self._predict_poly(
-            features, feature_mask, raw_lengths, timing_reference
+            features,
+            feature_mask,
+            raw_lengths,
+            timing_reference,
+            s_local=s_local,
+            force_zero_exit_bias=force_zero_exit_bias,
         )
         return BonitoMultiTaskOutput(
             basecall_scores=basecall_scores,
@@ -603,6 +680,8 @@ class BonitoV5MultiTaskModel(nn.Module):
         raw_padding_mask: Tensor | None = None,
         *,
         timing_reference: Tensor | None = None,
+        s_local: Tensor | None = None,
+        force_zero_exit_bias: bool = False,
         measure: Any = None,
     ) -> PolyAuxiliaryOutput:
         """Run the same encoder and Poly heads while skipping the CRF projection.
@@ -625,7 +704,12 @@ class BonitoV5MultiTaskModel(nn.Module):
         )
         with nullcontext() if measure is None else measure("poly_heads"):
             return self._predict_poly(
-                features, feature_mask, raw_lengths, timing_reference
+                features,
+                feature_mask,
+                raw_lengths,
+                timing_reference,
+                s_local=s_local,
+                force_zero_exit_bias=force_zero_exit_bias,
             )
 
     def _predict_poly(
@@ -634,10 +718,21 @@ class BonitoV5MultiTaskModel(nn.Module):
         feature_mask: Tensor,
         raw_lengths: Tensor,
         timing_reference: Tensor | None,
+        *,
+        s_local: Tensor | None = None,
+        force_zero_exit_bias: bool = False,
     ) -> PolyAuxiliaryOutput:
         """Share head computation between full and Poly-only forward paths."""
         location = self.location_head(features, feature_mask)
-        if self.use_timing_reference:
+        if self.length_head_type == "gated_rate_integral":
+            length = self.length_head(
+                features,
+                feature_mask,
+                s_local=s_local,
+                location_status_logits=location.status_logits,
+                force_zero_exit_bias=force_zero_exit_bias,
+            )
+        elif self.use_timing_reference:
             length = self.length_head(
                 features,
                 feature_mask,

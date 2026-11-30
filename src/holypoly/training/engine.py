@@ -387,6 +387,19 @@ def load_checkpoint(
         for name in ("tcn_length_sum_scale", "tcn_length_features"):
             if head_config[name] != model.head_config[name]:
                 raise ValueError(f"{name} differs from the checkpoint")
+    saved_type = head_config.get("length_head_type", "sum_mean_duration")
+    requested_type = model.head_config.get("length_head_type", "sum_mean_duration")
+    if saved_type != requested_type:
+        raise ValueError("length_head_type differs from the checkpoint")
+    if saved_type == "gated_rate_integral":
+        from holypoly.models.length_head_config import integral_head_options
+
+        if integral_head_options(head_config) != integral_head_options(
+            model.head_config
+        ):
+            raise ValueError(
+                "integral length head configuration differs from checkpoint"
+            )
     keys: tuple[str, ...] = ("length_head_mode", "hidden_features", "dropout")
     if "head_config" not in payload:
         keys = ("length_head_mode", "hidden_features")
@@ -441,10 +454,13 @@ def append_loss_log(
     epoch: int,
     split: str | None = None,
     loss_weights: PolyLossWeights | None = None,
+    head_scalars: Mapping[str, float] | None = None,
 ) -> None:
     """Append one JSON record containing every loss and metric."""
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {"epoch": epoch, **asdict(result)}
+    if head_scalars:
+        record.update(head_scalars)
     if split is not None:
         record["split"] = split
     if loss_weights is not None:
@@ -574,6 +590,7 @@ def _batch_to_device(
         timing_reference=batch.timing_reference.to(device)
         if batch.timing_reference is not None
         else None,
+        s_local=batch.s_local.to(device) if batch.s_local is not None else None,
     )
 
 
@@ -582,13 +599,12 @@ def _forward_batch(
 ) -> Any:
     """Preserve the legacy call signature when timing fusion is disabled."""
     forward = model.forward_poly if poly_only else model
+    extra = {}
     if batch.timing_reference is not None:
-        return forward(
-            batch.signal,
-            batch.raw_padding_mask,
-            timing_reference=batch.timing_reference,
-        )
-    return forward(batch.signal, batch.raw_padding_mask)
+        extra["timing_reference"] = batch.timing_reference
+    if batch.s_local is not None:
+        extra["s_local"] = batch.s_local
+    return forward(batch.signal, batch.raw_padding_mask, **extra)
 
 
 def _ensure_output_is_safe(

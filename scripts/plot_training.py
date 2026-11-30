@@ -318,6 +318,7 @@ def _plot_predictions(
     prediction_ylim: tuple[float, float] = PREDICTION_YLIM_NT,
     error_ylim: tuple[float, float] = ERROR_YLIM_NT,
     count_ymax: float = COUNT_YMAX,
+    training_lengths: list[float] | None = None,
 ) -> None:
     """Plot all pairs, grouped distributions and signed errors against nominal nt.
 
@@ -347,6 +348,25 @@ def _plot_predictions(
         }
     )
     counts = Counter((row["nominal_length_nt"], row["poly_type"]) for row in rows)
+    length_roles = {}
+    role_colors = {"interpolation": "#CC8844", "extrapolation": "#9673A6"}
+    if training_lengths is not None:
+        if (
+            not training_lengths
+            or len(set(training_lengths)) != len(training_lengths)
+            or any(not math.isfinite(value) or value < 0 for value in training_lengths)
+        ):
+            raise ValueError("training lengths must be unique, finite and nonnegative")
+        length_roles = {
+            length: (
+                "seen_length"
+                if length in training_lengths
+                else "interpolation"
+                if min(training_lengths) < length < max(training_lengths)
+                else "extrapolation"
+            )
+            for length in lengths
+        }
     predictions = [row["regression_length_nt"] for row in valid]
     errors = [row["regression_length_nt"] - row["nominal_length_nt"] for row in valid]
     for name, limits, values in (
@@ -393,7 +413,10 @@ def _plot_predictions(
             [positions[(length, kind)] for length in kind_lengths],
             [counts[(length, kind)] for length in kind_lengths],
             width=[widths[(length, kind)] * 0.88 for length in kind_lengths],
-            color=colors[kind],
+            color=[
+                role_colors.get(length_roles.get(length), colors[kind])
+                for length in kind_lengths
+            ],
             label="0 nt" if kind == "none" else kind,
         )
         selected = [row for row in valid if row["poly_type"] == kind]
@@ -403,7 +426,12 @@ def _plot_predictions(
                 [row["regression_length_nt"] for row in selected],
                 s=10,
                 alpha=0.4,
-                color=colors[kind],
+                color=[
+                    role_colors.get(
+                        length_roles.get(row["nominal_length_nt"]), colors[kind]
+                    )
+                    for row in selected
+                ],
                 linewidths=0,
             )
         for length in kind_lengths:
@@ -412,6 +440,7 @@ def _plot_predictions(
                 continue
             position = positions[(length, kind)]
             width = widths[(length, kind)]
+            color = role_colors.get(length_roles.get(length), colors[kind])
             for axis, data in (
                 (distribution_ax, values),
                 (error_ax, [value - length for value in values]),
@@ -423,17 +452,17 @@ def _plot_predictions(
                     patch_artist=True,
                     showfliers=False,
                     manage_ticks=False,
-                    boxprops={"facecolor": colors[kind], "alpha": 0.5},
+                    boxprops={"facecolor": color, "alpha": 0.5},
                     medianprops={"color": "#333333"},
-                    whiskerprops={"color": colors[kind]},
-                    capprops={"color": colors[kind]},
+                    whiskerprops={"color": color},
+                    capprops={"color": color},
                 )
                 axis.scatter(
                     [position + rng.uniform(-width * 0.3, width * 0.3) for _ in data],
                     data,
                     s=5,
                     alpha=0.3,
-                    color=colors[kind],
+                    color=color,
                     linewidths=0,
                 )
     distribution_ax.plot(
@@ -473,12 +502,36 @@ def _plot_predictions(
         axis.set_title(title, loc="left", fontsize=10, fontweight="bold")
         axis.set_xlabel(f"Nominal {poly_label} length (nt)")
         axis.set_ylabel(ylabel)
+    handles, labels = count_ax.get_legend_handles_labels()
+    if training_lengths is not None:
+        from matplotlib.patches import Patch
+
+        seen_kinds = [
+            kind
+            for kind in kinds
+            if any(
+                counts[(length, kind)] and length_roles[length] == "seen_length"
+                for length in lengths
+            )
+        ]
+        labels = [
+            "0 nt" if kind == "none" else f"Seen {kind} lengths" for kind in seen_kinds
+        ]
+        handles = [Patch(facecolor=colors[kind]) for kind in seen_kinds]
+        for role, color in role_colors.items():
+            role_lengths = [
+                f"{length:g}" for length in lengths if length_roles[length] == role
+            ]
+            if role_lengths:
+                labels.append(f"{', '.join(role_lengths)} nt {role}")
+                handles.append(Patch(facecolor=color))
     fig.legend(
-        *count_ax.get_legend_handles_labels(),
+        handles,
+        labels,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.94),
-        ncol=len(kinds),
-        fontsize=9,
+        ncol=len(handles),
+        fontsize=8 if training_lengths is not None else 9,
     )
     distribution_ax.legend(fontsize=8)
     scatter_ax.legend(fontsize=8)
@@ -534,6 +587,11 @@ def _plot_predictions(
             "in source data and counts."
         ),
     }
+    if training_lengths is not None:
+        summary["training_lengths_nt"] = sorted(training_lengths)
+        summary["evaluation_by_nominal_length"] = {
+            f"{length:g}": role for length, role in length_roles.items()
+        }
     (output / "plot_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     source_copy = output / "source_predictions.tsv"
     if source_copy.resolve() != path.resolve():
@@ -555,6 +613,12 @@ def main() -> None:
         "--supervision-mode", choices=["all", "full", "length_only"], default="all"
     )
     parser.add_argument("--seed", type=int, default=20260923)
+    parser.add_argument(
+        "--training-lengths",
+        type=float,
+        nargs="+",
+        help="Mark seen lengths, interpolation and extrapolation in a prediction plot",
+    )
     parser.add_argument(
         "--prediction-ylim",
         type=float,
@@ -579,6 +643,8 @@ def main() -> None:
     )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.training_lengths is not None and args.predictions is None:
+        parser.error("--training-lengths requires --predictions")
     config = load_config(
         args.config, cli_data_root=args.data_root, cli_work_root=args.work_root
     )
@@ -633,6 +699,7 @@ def main() -> None:
             prediction_ylim=tuple(args.prediction_ylim),
             error_ylim=tuple(args.error_ylim),
             count_ymax=args.count_ymax,
+            training_lengths=args.training_lengths,
         )
         return
     rows = _load_epoch_records(source)

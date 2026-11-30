@@ -13,7 +13,11 @@ import toml
 import torch
 from torch.utils.data import DataLoader
 
-from holypoly.models.length_head_config import LENGTH_HEAD_MODES
+from holypoly.models.length_head_config import (
+    LENGTH_HEAD_MODES,
+    add_integral_head_arguments,
+    resolve_integral_options,
+)
 from holypoly.models.model import HolypolyModel, load_bonito_v5_model
 from holypoly.training.data import (
     ManifestSplit,
@@ -21,6 +25,7 @@ from holypoly.training.data import (
     PolyTrainingDataset,
     collate_poly_training_examples,
     load_training_manifest,
+    validate_local_speeds,
 )
 from holypoly.training.engine import (
     CheckpointContext,
@@ -60,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chunk-size-samples", type=int, required=True)
     parser.add_argument("--hidden-features", type=int, required=True)
     parser.add_argument("--length-head-mode", choices=LENGTH_HEAD_MODES, default="mean")
+    parser.add_argument("--head-type", choices=("legacy", "tcn"), default="legacy")
+    add_integral_head_arguments(parser)
     parser.add_argument("--data-order-seed", type=int)
     parser.add_argument("--dropout", type=float, required=True)
     parser.add_argument("--learning-rate", type=float, required=True)
@@ -117,11 +124,19 @@ def run(args: argparse.Namespace) -> int:
     )
 
     records = load_training_manifest(manifest_path)
+    integral_options = resolve_integral_options(args)
+    gated = integral_options["length_head_type"] == "gated_rate_integral"
+    if gated:
+        if args.head_type != "tcn" or args.length_head_mode != "sum":
+            raise ValueError("gated_rate_integral requires TCN sum mode")
+        validate_local_speeds(records)
     validate_manifest_sources(records, data_root=data_root)
     summary = manifest_summary(records, epochs=args.epochs)
     summary["length_head_mode"] = args.length_head_mode
     summary["data_order_seed"] = args.data_order_seed
     summary["loss_config"] = asdict(weights)
+    if gated:
+        summary["length_head_config"] = integral_options
     print(json.dumps(summary, sort_keys=True))
     if summary["positive_length_values"] == 1:
         print(
@@ -192,6 +207,8 @@ def run(args: argparse.Namespace) -> int:
         hidden_features=args.hidden_features,
         length_head_mode=args.length_head_mode,
         dropout=args.dropout,
+        head_type=args.head_type,
+        **integral_options,
     ).to(device)
     criterion = PolyAuxiliaryLoss(weights)
     optimizer = create_optimizer(
@@ -266,6 +283,7 @@ def run(args: argparse.Namespace) -> int:
             epoch=epoch,
             split="train",
             loss_weights=weights,
+            head_scalars=model.length_head_scalars(),
         )
         append_loss_log(
             loss_log_path,
@@ -273,6 +291,7 @@ def run(args: argparse.Namespace) -> int:
             epoch=epoch,
             split="validation",
             loss_weights=weights,
+            head_scalars=model.length_head_scalars(),
         )
         save_checkpoint(
             checkpoint_path,

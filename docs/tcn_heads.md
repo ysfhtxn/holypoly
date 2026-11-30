@@ -1,5 +1,94 @@
 # 可选双分支 TCN 预测头
 
+## 速度归一化门控积分长度头
+
+`length_head_type` 可选 `sum_mean_duration`（默认，保持既有 MLP 路径）或
+`gated_rate_integral`（需同时选择 `head_type=tcn`、`length_head_mode=sum`）。
+旧 checkpoint 没有该字段时继续恢复原结构；原有 `tcn_length_features=sum` 与
+`sum_mean_duration` 均保留。新头需要新建实验，不能直接续训旧 MLP checkpoint。
+
+新头对 TCN 的 `[B,T,128]` 有效特征逐帧计算
+`p=sigmoid(gate_proj(h))`、`r=exp(log_alpha)*(1+rate_beta*tanh(rate_proj(h)))`，
+再计算 `raw_integral_len = poly_stride/safe_speed * sum(p*r*valid_mask)`。
+积分后不使用 MLP 或 Softplus；padding 不参与积分，也不能通过 TCN 卷积影响有效帧。
+Bonito v5 的卷积 stride 乘积为 12，上采样倍数为 2，所以最终步长为 6 samples/frame；
+模型入口拒绝不匹配的 `poly_stride`。
+
+可选退出偏置为
+`softmax((location_status_logits+length_status_logits)/2)[:,poly_present].detach()
+* b_exit_max*sigmoid(raw_b_exit)`。它只修正长度，不让长度 loss 更新状态分类器。
+默认关闭；开启后默认初始化为 6 nt（配置上限的 60%）。负标签仍参与原长度回归；
+此公式的零锚点要求帧门控概率和状态 present 概率都为 0，并不将有限 logits 的
+每个负样本强行预测为精确 0。
+
+配置项位于 YAML 的 `training` 下：
+
+```yaml
+training:
+  head_type: tcn
+  length_head_mode: sum
+  length_head_type: gated_rate_integral
+  poly_stride: 6
+  rate_beta: 0.25
+  init_alpha: 0.83
+  use_exit_bias: false
+  b_exit_max: 10.0
+  s_local_clamp: [4.0, 60.0]
+```
+
+`0 <= rate_beta < 1` 保持速率为正；`rate_beta=0` 是常速积分消融，对应 rate 投影冻结。
+关闭退出偏置时 `raw_b_exit` 冻结；优化器仅接收可训练参数。当前 A/T 共享一个
+`alpha`，`alpha_for_direction("polyA"/"polyT")` 预留方向查询接口。配置写入
+checkpoint，续训拒绝更改积分参数；每个 train/validation epoch 日志记录当前
+`alpha`、`b_exit`，评估 summary 同样记录实际使用的值。
+
+`s_local` 必须是逐 read 的正有限 samples/nt，既不是 nt/s，也不是 log-rate。
+可在原 manifest 中加入同名可选列，dataset/collate 会保留并组成 float32 `[B]`。
+也可显式传 `--s-local-manifest`，接入已有 `generic-nonpoly-timing-v1` 的
+96-base 普通序列窗口表；该表优先于 manifest，校验 source manifest SHA256、表格
+SHA256、split、raw 长度和窗口配置，恢复原 samples/nt 单位。缺失/不可用参照或
+NaN/Inf/非正速度均直接报错，不删除 read、不填默认值。正值先验证后截断至配置范围。
+`whole-read-move-timing-v1` 全 read 平均速度不能代替此输入；旧 timing residual
+与积分头不能同时启用。
+
+现有 96-base 表使用完整 read 上普通窗口的中位数，不保证窗口紧邻候选 Poly，且
+依赖 basecaller 和 provisional moves。自行提供的 `s_local` 也应保留提取来源。
+不要由标称/训练长度反推速度；本次不改变窗口抽样、弱标签、loss 或原 CRF。
+
+联合入口的对应 CLI 参数为 `--length-head-type`、`--poly-stride`、`--rate-beta`、
+`--init-alpha`、`--use-exit-bias` / `--no-use-exit-bias`、`--b-exit-max`、
+`--s-local-clamp MIN MAX`。脚本支持同名大写下划线环境变量；仅显式环境变量覆盖
+YAML。示例（只做现有 manifest 的预检查）：
+
+```bash
+HEAD_TYPE=tcn LENGTH_HEAD_TYPE=gated_rate_integral \
+UNFREEZE_LAST_LAYERS=0 LAMBDA_BASECALL=0 USE_TIMING_REFERENCE=0 \
+S_LOCAL_MANIFEST=metadata/example/timing/timing_reference.tsv \
+EXPERIMENT_ID=gated-integral-trial \
+bash scripts/run_joint_training.sh \
+  metadata/example/length/manifest.tsv \
+  metadata/example/sequence/sequence_manifest.tsv configs/local.yaml --dry-run
+```
+
+若原 manifest 已有 `s_local` 列，可省略表格参数。不要为添加该列直接改写已有实验
+manifest；另建版本并重新生成匹配 source SHA256 的序列 manifest。脚本将速度表传给
+最终测试评估。`lambda_basecall=0` 时训练不加载序列批次、不对 CRF loss backward；
+原有初始/验证/测试序列监测流程仍保留，18 层 encoder 全冻结时仅 Poly heads 更新。
+本项目仍只支持单 GPU，没有新增 DDP。
+
+`model(...)` 与 `forward_poly(...)` 新增 `s_local=`、`force_zero_exit_bias=` 参数。
+返回对象保留 `.length.length_nt` 等既有属性，并支持字典访问
+`output["frame_poly_prob"]`、`output["frame_rate"]`、`output["raw_integral_len"]`、
+`output["alpha"]`、`output["b_exit"]`、`output["valid_mask"]`。
+`valid_mask` 为 bool `[B,T]`，True 表示有效；两项帧张量为 `[B,T]`，原始积分为
+`[B]`，alpha/偏置为零维标量。诊断张量保留梯度，可供后续可视化/BCE 使用；本次
+不增加逐帧监督。
+
+评估命令可加 `--force-zero-exit-bias`，显式去掉训练过的退出偏置。cDNA 推理按
+checkpoint 自动抽取同一 96-base 普通窗口速度，也支持此开关；无需开启旧残差用的
+`--use-timing-reference`。积分规律测试作用于 TCN 输出 h，不表示原始信号翻倍后
+encoder/TCN 特征也完全相同。是否改善 60/80 nt 区分或 150 nt 外推仍需新实验验证。
+
 通过 `head_type=legacy/tcn` 切换，默认继续使用 legacy。TCN 接收 Bonito 原 CRF
 投影前的 `[B,T,C]` 特征；Bonito、原 CRF、原始数据处理和损失定义均不改变。
 

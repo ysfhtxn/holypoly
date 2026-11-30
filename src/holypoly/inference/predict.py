@@ -28,6 +28,7 @@ from holypoly.inference.candidates import candidate_signal_bounds, terminal_cand
 from holypoly.inference.timing_reference import (
     timing_reference_from_record,
     timing_vector,
+    whole_read_timing_from_record,
 )
 from holypoly.models.model import (
     HolypolyModel,
@@ -90,15 +91,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-target-fraction", type=float, default=0.8)
     parser.add_argument("--end-margin-bases", type=int, default=100)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--force-zero-exit-bias", action="store_true")
     parser.add_argument(
         "--use-timing-reference",
         action="store_true",
-        help="Ordinary-window extraction for a timing-enabled checkpoint (default off)",
+        help="Extract the timing features expected by the checkpoint (default off)",
     )
     return parser
 
 
-def candidate_rows(bam_path: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
+def candidate_rows(
+    bam_path: Path,
+    args: argparse.Namespace,
+    *,
+    whole_read_timing: bool = False,
+    local_speed: bool = False,
+) -> list[dict[str, Any]]:
     """Keep every selected primary record, including missing or ambiguous evidence."""
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -135,9 +143,14 @@ def candidate_rows(bam_path: Path, args: argparse.Namespace) -> list[dict[str, A
                 "model_zero_nt_probability": "",
             }
             rows.append(row)
-            if getattr(args, "use_timing_reference", False):
-                timing, _ = timing_reference_from_record(record)
+            if getattr(args, "use_timing_reference", False) or local_speed:
+                if whole_read_timing:
+                    timing = whole_read_timing_from_record(record)
+                else:
+                    timing, _ = timing_reference_from_record(record)
                 row.update(timing)
+                if local_speed:
+                    row["s_local"] = timing["reference_samples_per_base"]
             sequence = record.get_forward_sequence() or ""
             candidates = terminal_candidates(
                 sequence,
@@ -240,6 +253,7 @@ def predict_candidates(
     chunk_size_samples: int,
     inference_batch_size: int = 1,
     use_timing_reference: bool = False,
+    force_zero_exit_bias: bool = False,
 ) -> None:
     """Infer bounded candidate batches, retaining row order and input failures.
 
@@ -253,6 +267,21 @@ def predict_candidates(
     batch_rows: list[dict[str, Any]] = []
     batch_signals: list[torch.Tensor] = []
     batch_lengths: list[int] = []
+    whole_read = use_timing_reference and model.head_config.get("head_type") == "tcn"
+    gated = model.head_config.get("length_head_type") == "gated_rate_integral"
+    if gated:
+        for row in rows:
+            if row["status"] != "pending":
+                continue
+            value = row.get("s_local")
+            if (
+                value in (None, "")
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                raise ValueError(
+                    f"s_local missing or invalid for read {row['read_id']!r}"
+                )
 
     def flush_batch() -> None:
         """Forward valid signals and assign each result to its original read."""
@@ -264,7 +293,7 @@ def predict_candidates(
         extra = (
             {
                 "timing_reference": torch.tensor(
-                    [timing_vector(row) for row in batch_rows],
+                    [timing_vector(row, whole_read=whole_read) for row in batch_rows],
                     dtype=torch.float32,
                     device=device,
                 )
@@ -272,6 +301,14 @@ def predict_candidates(
             if use_timing_reference
             else {}
         )
+        if gated:
+            extra["s_local"] = torch.tensor(
+                [float(row["s_local"]) for row in batch_rows],
+                dtype=torch.float32,
+                device=device,
+            )
+        if force_zero_exit_bias:
+            extra["force_zero_exit_bias"] = True
         output = model(signal_batch, mask, **extra)
         values = output.length.length_nt.detach().cpu().tolist()
         logits = (output.location.status_logits + output.length.status_logits) / 2
@@ -443,7 +480,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     device = torch.device("cuda:0")
     require_single_cuda_device(device)
     summary["started_utc"] = datetime.now(UTC).isoformat()
-    rows = candidate_rows(bam, args)
+    payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    gated = (
+        head_config_from_checkpoint(payload).get("length_head_type")
+        == "gated_rate_integral"
+    )
+    whole_read = (
+        payload is not None
+        and head_config_from_checkpoint(payload).get("head_type") == "tcn"
+        and not gated
+    )
+    rows = candidate_rows(bam, args, whole_read_timing=whole_read, local_speed=gated)
     locate_signals(rows, files)
     if any(row["status"] == "pending" for row in rows):
         for name in (
@@ -460,7 +507,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                     f"{name} must be inside work_root and outside data_root"
                 )
             os.environ[name] = str(path)
-        payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        if payload is None:
+            payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
         model_config = toml.load(model_dir / "config.toml")
         if model_config != payload["model_config"]:
             raise ValueError("Bonito model configuration differs from checkpoint")
@@ -497,8 +545,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 chunk_size_samples=args.chunk_size_samples,
                 inference_batch_size=args.inference_batch_size,
                 use_timing_reference=args.use_timing_reference,
+                force_zero_exit_bias=getattr(args, "force_zero_exit_bias", False),
             )
         summary.update(
+            **model.length_head_scalars(
+                force_zero_exit_bias=getattr(args, "force_zero_exit_bias", False)
+            ),
             epoch=int(payload["epoch"]),
             head_config=head_config_from_checkpoint(payload),
             loss_config=payload["loss_config"],

@@ -10,7 +10,12 @@ from typing import Any
 
 import yaml
 
-from holypoly.models.length_head_config import validate_length_head_mode
+from holypoly.models.length_head_config import (
+    integral_head_options,
+    validate_head_type,
+    validate_length_head_mode,
+    validate_length_head_type,
+)
 from holypoly.training.loss_config import normalize_loss_config
 
 DEFAULT_CONFIG_PATH = Path("configs/default.yaml")
@@ -99,6 +104,23 @@ class TrainingConfig:
     device: str = "cuda:0"
     length_head_mode: str = "mean"
     data_order_seed: int | None = None
+    head_type: str = "legacy"
+    length_head_type: str = "sum_mean_duration"
+    poly_stride: int = 6
+    rate_beta: float = 0.25
+    init_alpha: float = 0.83
+    use_exit_bias: bool = False
+    b_exit_max: float = 10.0
+    s_local_clamp: tuple[float, float] = (4.0, 60.0)
+
+    def __post_init__(self) -> None:
+        """Validate integral options without adding Torch to the parent environment."""
+        try:
+            validate_head_type(self.head_type)
+            validate_length_head_type(self.length_head_type)
+            integral_head_options(asdict(self))
+        except ValueError as error:
+            raise ConfigError(f"training: {error}") from error
 
 
 @dataclass(frozen=True)
@@ -222,6 +244,11 @@ def load_config(
             ),
         ),
         training=TrainingConfig(
+            head_type=training_values.get("head_type", "legacy"),
+            length_head_type=training_values.get(
+                "length_head_type", "sum_mean_duration"
+            ),
+            **_integral_options(training_values),
             manifest_path=manifest_path,
             bonito_model=bonito_model,
             checkpoint_path=checkpoint_path,
@@ -281,6 +308,14 @@ def load_config(
             ),
         ),
     )
+
+
+def _integral_options(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate integral setting errors into the normal configuration error type."""
+    try:
+        return integral_head_options(values)
+    except ValueError as error:
+        raise ConfigError(f"training: {error}") from error
 
 
 def _length_head_mode(value: object) -> str:

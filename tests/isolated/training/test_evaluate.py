@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from holypoly.datasets.prepare_sequence import sha256
+from holypoly.inference.timing_reference import WHOLE_READ_TIMING_SCHEMA
 from holypoly.models.model import HolypolyModel
 from holypoly.training import evaluate
 from holypoly.training.data import (
@@ -55,7 +57,10 @@ def _record(read_id: str) -> PolyTrainingRecord:
     )
 
 
-def test_timing_evaluation_maps_references_and_retains_failures() -> None:
+@pytest.mark.parametrize("head_type", ["legacy", "tcn"])
+def test_timing_evaluation_maps_references_and_retains_failures(
+    head_type: str,
+) -> None:
     """Available and unavailable reads share batches without mixing references."""
     records = [_record(name) for name in ("a", "t", "unreadable")]
 
@@ -66,15 +71,16 @@ def test_timing_evaluation_maps_references_and_retains_failures() -> None:
 
     model = HolypolyModel(
         tiny_v5_basecaller(),
-        hidden_features=6,
+        hidden_features=128 if head_type == "tcn" else 6,
         length_head_mode="sum",
         use_timing_reference=True,
+        head_type=head_type,
     ).eval()
     with torch.no_grad():
         model.length_head.timing_residual[-1].bias.fill_(3)
     dataset = PolyTrainingDataset(records, reader)
     references = {
-        "a": (math.log1p(12), 0.1, 1),
+        "a": (math.log1p(12), 0 if head_type == "tcn" else 0.1, 1),
         "t": (0, 0, 0),
         "unreadable": (0, 0, 0),
     }
@@ -325,7 +331,9 @@ def test_evaluation_dry_run_loads_no_checkpoint_or_signal(
     assert "outside raw data" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("mode", ["mean", "sum", "duration_only", "mean_duration"])
+@pytest.mark.parametrize(
+    "mode", ["mean", "sum", "duration_only", "mean_duration", "tcn"]
+)
 def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -350,27 +358,35 @@ def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
     model_dir = work_root / "model"
     model_dir.mkdir(parents=True)
     (model_dir / "config.toml").write_text("[standardisation]\nmean=0\nstdev=1\n")
+    whole_read = mode == "tcn"
+    length_mode = "sum" if whole_read else mode
     model = HolypolyModel(
-        tiny_v5_basecaller(), hidden_features=16, length_head_mode=mode
+        tiny_v5_basecaller(),
+        hidden_features=128 if whole_read else 16,
+        length_head_mode=length_mode,
+        head_type="tcn" if whole_read else "legacy",
+        use_timing_reference=whole_read,
     )
     checkpoint = work_root / "checkpoint.pt"
-    torch.save(
-        {
-            "model_state_dict": model.state_dict(),
-            "random_seed": 7,
-            "model_config": {"standardisation": {"mean": 0, "stdev": 1}},
-            "manifest_schema_version": "train-command-test-v1",
-            "epoch": 3,
-            "global_step": 9,
-            "git_commit": "synthetic",
-            "bonito_commit": "synthetic",
-            "loss_config": {},
-            **({"head_config": model.head_config} if mode != "mean" else {}),
-        },
-        checkpoint,
-    )
-    before = checkpoint.read_bytes()
+    payload = {
+        "model_state_dict": model.state_dict(),
+        "random_seed": 7,
+        "model_config": {"standardisation": {"mean": 0, "stdev": 1}},
+        "manifest_schema_version": "train-command-test-v1",
+        "epoch": 3,
+        "global_step": 9,
+        "git_commit": "synthetic",
+        "bonito_commit": "synthetic",
+        "loss_config": {},
+        **({"head_config": model.head_config} if mode != "mean" else {}),
+    }
     manifest = work_root / "manifest.tsv"
+    identities = (
+        ("training", "train"),
+        ("validation", "validation"),
+        ("test-ok", "test"),
+        ("test-bad", "test"),
+    )
     with manifest.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=FIELDNAMES, delimiter="\t")
         writer.writeheader()
@@ -384,14 +400,43 @@ def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
                     poly_type="polyA",
                     length_nt=10,
                 )
-                for read_id, split in (
-                    ("training", "train"),
-                    ("validation", "validation"),
-                    ("test-ok", "test"),
-                    ("test-bad", "test"),
-                )
+                for read_id, split in identities
             ]
         )
+
+    timing_args: list[str] = []
+    if whole_read:
+        table = work_root / "timing/whole_read_timing.tsv"
+        table.parent.mkdir()
+        table.write_text(
+            "read_id\tsplit\traw_signal_length\treference_available\treference_status\t"
+            "reference_samples_per_base\tcalled_start_sample\tcalled_end_sample\t"
+            "called_bases\n"
+            + "".join(
+                f"{read_id}\t{split}\t240\t1\tok\t10\t0\t240\t24\n"
+                for read_id, split in identities
+            )
+        )
+        timing_summary = table.parent / "summary.json"
+        timing_summary.write_text(
+            json.dumps(
+                {
+                    "schema": WHOLE_READ_TIMING_SCHEMA,
+                    "source_manifest_sha256": sha256(manifest),
+                    "source_sequence_manifest_sha256": "synthetic",
+                    "timing_table_sha256": sha256(table),
+                }
+            )
+        )
+        payload["joint_config"] = {
+            "sequence_manifest_sha256": "synthetic",
+            "timing_reference_schema": WHOLE_READ_TIMING_SCHEMA,
+            "timing_reference_manifest_sha256": sha256(table),
+            "timing_reference_summary_sha256": sha256(timing_summary),
+        }
+        timing_args = ["--timing-reference-manifest", str(table)]
+    torch.save(payload, checkpoint)
+    before = checkpoint.read_bytes()
 
     accessed = []
 
@@ -409,27 +454,24 @@ def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
     monkeypatch.setattr(
         torch.cuda, "get_device_name", lambda index: "synthetic CPU fixture"
     )
-    assert (
-        main(
-            [
-                "--data-root",
-                str(data_root),
-                "--work-root",
-                str(work_root),
-                "--manifest",
-                str(manifest),
-                "--model-dir",
-                str(model_dir),
-                "--checkpoint",
-                str(checkpoint),
-                "--output-dir",
-                "results/test",
-                "--batch-size",
-                "2",
-            ]
-        )
-        == 0
-    )
+    args = [
+        "--data-root",
+        str(data_root),
+        "--work-root",
+        str(work_root),
+        "--manifest",
+        str(manifest),
+        "--model-dir",
+        str(model_dir),
+        "--checkpoint",
+        str(checkpoint),
+        "--output-dir",
+        "results/test",
+        "--batch-size",
+        "2",
+        *timing_args,
+    ]
+    assert main(args) == 0
     output = work_root / "results" / "test"
     with (output / "predictions.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
@@ -439,6 +481,13 @@ def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
     assert rows[1]["regression_length_nt"] == ""
     assert summary["epoch"] == 3 and summary["metrics"]["evaluable_reads"] == 1
     assert summary["metrics"]["prediction_failures"] == 1
-    assert summary["head_config"]["length_head_mode"] == mode
+    assert summary["head_config"]["length_head_mode"] == length_mode
     assert (output / "metrics_by_group.tsv").is_file()
     assert checkpoint.read_bytes() == before
+    if whole_read:
+        assert summary["timing_reference_manifest"] == str(table)
+        timing_summary.write_text(timing_summary.read_text() + "\n")
+        args[args.index("results/test")] = "results/table-mismatch"
+        assert main(args) == 2
+        assert not (work_root / "results/table-mismatch").exists()
+        assert accessed == ["test-ok", "test-bad"]

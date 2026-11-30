@@ -71,7 +71,12 @@ def create_joint_optimizer(
     ):
         raise ValueError("invalid optimizer learning rates or weight decay")
     encoder = [p for p in model.basecaller.parameters() if p.requires_grad]
-    heads = [*model.location_head.parameters(), *model.length_head.parameters()]
+    heads = [
+        p
+        for head in (model.location_head, model.length_head)
+        for p in head.parameters()
+        if p.requires_grad
+    ]
     optimizer = torch.optim.AdamW(
         [
             {"params": heads, "lr": head_learning_rate, "group_name": "poly_heads"},

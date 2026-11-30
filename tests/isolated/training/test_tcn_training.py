@@ -81,7 +81,7 @@ def test_tcn_dry_run_preserves_existing_manifests(
     assert (manifest.read_bytes(), sequence.read_bytes()) == before
     assert not (work / "models/new-tcn").exists()
     arguments.use_timing_reference = True
-    with pytest.raises(ValueError, match="no timing reference"):
+    with pytest.raises(ValueError, match="timing-reference-manifest"):
         joint_command.run(arguments)
 
 

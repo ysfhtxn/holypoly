@@ -53,6 +53,8 @@ def pipeline(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "        result = work / 'results/training_evaluation' / args[2]\n"
         "        print(json.loads((result / 'best_checkpoint.json').read_text())"
         "['checkpoint'])\n"
+        "elif args[:2] == ['-m', 'holypoly.training.dataset_bundle']:\n"
+        "    print('length-generalization-v1\\t.\\t12000')\n"
         "elif args[:2] == ['-m', 'holypoly.training.joint_command']:\n"
         "    if '--dry-run' in args and os.environ.get('FAIL_STAGE') == 'preflight':\n"
         "        sys.exit(7)\n"
@@ -181,6 +183,51 @@ def test_historical_branch_option_reaches_preflight(pipeline) -> None:
     arguments = calls(work)[0]
     assert arguments[arguments.index("--resume-from") + 1] == environment["RESUME_FROM"]
     assert "--resume" not in arguments
+
+
+@pytest.mark.parametrize("checkpoint_option", [None, "INITIALIZE_FROM", "RESUME_FROM"])
+def test_length_generalization_launcher_requires_fresh_initialization(
+    pipeline, checkpoint_option
+) -> None:
+    """Route the paired split to TCN and reject initialization from older runs."""
+    script, work, environment = pipeline
+    environment.update(GPU_ID="0", EXPERIMENT_ID="length-generalization")
+    if checkpoint_option:
+        environment[checkpoint_option] = "models/parent/heads.epoch_0001.pt"
+    completed = subprocess.run(
+        [
+            "bash",
+            str(script.with_name("run_joint_training.sh")),
+            "--dataset-dir",
+            "metadata/length-generalization",
+            "--dry-run",
+        ],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    training = [
+        call
+        for call in calls(work)
+        if call[:2] == ["-m", "holypoly.training.joint_command"]
+    ]
+    if checkpoint_option:
+        assert completed.returncode == 2
+        assert "requires a fresh run" in completed.stderr
+        assert not training
+        return
+    assert completed.returncode == 0, completed.stderr
+    [arguments] = training
+    assert arguments[arguments.index("--head-type") + 1] == "tcn"
+    assert arguments[arguments.index("--chunk-size-samples") + 1] == "12000"
+    assert arguments[arguments.index("--manifest") + 1] == (
+        "metadata/length-generalization/./length/manifest.tsv"
+    )
+    assert arguments[arguments.index("--sequence-manifest") + 1] == (
+        "metadata/length-generalization/./sequence/sequence_manifest.tsv"
+    )
 
 
 @pytest.mark.parametrize(

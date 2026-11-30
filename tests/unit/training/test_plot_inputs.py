@@ -408,3 +408,71 @@ def test_prediction_cli_accepts_fixed_axis_overrides(
     assert summary["plotted_pairs"] == 1
     assert path.read_text() == content
     assert (work / "plots/source_predictions.tsv").read_text() == content
+
+
+def test_prediction_plot_marks_seen_interpolation_and_extrapolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep numeric coordinates and predictions while coloring unseen lengths."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.figure import Figure
+
+    rows = [
+        {
+            "read_id": f"synthetic-{length}",
+            "split": "test",
+            "nominal_length_nt": str(length),
+            "regression_length_nt": str(length),
+            "poly_type": "none" if length == 0 else "polyA",
+            "supervision_mode": "length_only",
+            "label_source": "synthetic",
+            "label_status": "zero_nt" if length == 0 else "poly_present",
+            "prediction_status": "ok",
+        }
+        for length in (0, 20, 40, 60, 80, 100, 150)
+    ]
+    path = tmp_path / "predictions.tsv"
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), delimiter="\t")
+        writer.writeheader()
+        writer.writerows(rows)
+    original = path.read_bytes()
+    figures = []
+    savefig = Figure.savefig
+
+    def capture(figure, *args, **kwargs):
+        figures.append(figure)
+        return savefig(figure, *args, **kwargs)
+
+    monkeypatch.setattr(Figure, "savefig", capture)
+    output = tmp_path / "plots"
+    _plot_module["_plot_predictions"](
+        path, output, plt, mode="all", seed=17, training_lengths=[0, 20, 40, 80, 100]
+    )
+    summary = json.loads((output / "plot_summary.json").read_text())
+    roles = summary["evaluation_by_nominal_length"]
+    assert roles["60"] == "interpolation"
+    assert roles["150"] == "extrapolation"
+    assert {length for length, role in roles.items() if role == "seen_length"} == {
+        "0",
+        "20",
+        "40",
+        "80",
+        "100",
+    }
+    figure = figures[-1]
+    legend = [text.get_text() for text in figure.legends[0].get_texts()]
+    assert legend == [
+        "0 nt",
+        "Seen polyA lengths",
+        "60 nt interpolation",
+        "150 nt extrapolation",
+    ]
+    bars = figure.axes[0].patches
+    assert bars[1].get_facecolor() != bars[3].get_facecolor()
+    assert bars[3].get_facecolor() != bars[-1].get_facecolor()
+    assert list(figure.axes[1].get_xticks()) == [0, 20, 40, 60, 80, 100, 150]
+    assert path.read_bytes() == original

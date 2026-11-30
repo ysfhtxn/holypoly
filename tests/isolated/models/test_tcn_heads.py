@@ -360,12 +360,50 @@ def test_explicit_legacy_is_exactly_the_default() -> None:
     assert old["length_head_mode"] == "mean" and "head_type" not in old
 
 
+def test_tcn_timing_only_changes_available_lengths_and_restores() -> None:
+    """Learn a length residual and restore it without altering either status path."""
+    torch.manual_seed(17)
+    model = HolypolyModel(
+        tiny_v5_basecaller(),
+        length_head_mode="sum",
+        head_type="tcn",
+        use_timing_reference=True,
+    ).eval()
+    signal = torch.randn(2, 1, 48)
+    mask = torch.arange(48)[None] >= torch.tensor([36, 24])[:, None]
+    timing = torch.tensor([[2.0, 0.0, 1.0], [0.0, 0.0, 0.0]])
+    plain = model.forward_poly(signal, mask)
+    initial = model.forward_poly(signal, mask, timing_reference=timing)
+    torch.testing.assert_close(initial.length.length_nt, plain.length.length_nt)
+    initial.length.length_nt.sum().backward()
+    residual = model.length_head.timing_residual
+    assert residual[-1].weight.grad.abs().sum() > 0
+    with torch.no_grad():
+        residual[-1].bias.fill_(3)
+    adjusted = model.forward_poly(signal, mask, timing_reference=timing)
+    assert adjusted.length.length_nt[0] > plain.length.length_nt[0]
+    assert adjusted.length.length_nt[1] == plain.length.length_nt[1]
+    torch.testing.assert_close(
+        adjusted.length.status_logits, plain.length.status_logits
+    )
+    torch.testing.assert_close(
+        adjusted.location.status_logits, plain.location.status_logits
+    )
+
+    restored = HolypolyModel(
+        tiny_v5_basecaller(),
+        **head_config_from_checkpoint({"head_config": model.head_config}),
+    ).eval()
+    restored.load_state_dict(model.state_dict(), strict=True)
+    full = restored(signal, mask, timing_reference=timing)
+    torch.testing.assert_close(full.length.length_nt, adjusted.length.length_nt)
+
+
 @pytest.mark.parametrize(
     "options",
     [
         {"head_type": "unknown"},
         {"head_type": "tcn", "hidden_features": 64, "length_head_mode": "sum"},
-        {"head_type": "tcn", "length_head_mode": "sum", "use_timing_reference": True},
         {"head_type": "tcn", "length_head_mode": "mean"},
         {"head_type": "tcn", "length_head_mode": "sum", "tcn_length_features": "bad"},
     ],

@@ -13,6 +13,12 @@ from typing import Any
 from holypoly.core.config import load_config
 from holypoly.datasets.prepare_sequence import sha256
 
+WHOLE_READ_TIMING_WORKFLOW = "head-free-platform-qc-whole-read-timing-v1"
+WHOLE_READ_TIMING_SUMMARY = "whole_read_timing_dataset.json"
+WHOLE_READ_TIMING_TABLE = "timing/whole_read_timing.tsv"
+LENGTH_GENERALIZATION_WORKFLOW = "length-generalization-v1"
+LENGTH_GENERALIZATION_SUMMARY = "length_generalization_dataset.json"
+
 
 @dataclass(frozen=True)
 class _DatasetLayout:
@@ -40,6 +46,14 @@ _LAYOUTS = (
         "model_input_samples",
         "head_free_qc_raw_dataset.json",
         "head_free_qc",
+    ),
+    _DatasetLayout(
+        WHOLE_READ_TIMING_WORKFLOW, WHOLE_READ_TIMING_SUMMARY, "model_input_samples"
+    ),
+    _DatasetLayout(
+        LENGTH_GENERALIZATION_WORKFLOW,
+        LENGTH_GENERALIZATION_SUMMARY,
+        "chunk_size_samples",
     ),
 )
 
@@ -155,10 +169,16 @@ def resolve_dataset_bundle(
 
     artifacts = summary.get("artifacts")
     raw_artifacts = raw_summary.get("artifacts") if raw_summary else None
-    for name, relative in (
+    files: tuple[tuple[str, str], ...] = (
         ("length_manifest", "length/manifest.tsv"),
         ("sequence_manifest", "sequence/sequence_manifest.tsv"),
-    ):
+    )
+    if layout.workflow == WHOLE_READ_TIMING_WORKFLOW:
+        files += (
+            ("timing_reference_manifest", WHOLE_READ_TIMING_TABLE),
+            ("timing_reference_summary", "timing/summary.json"),
+        )
+    for name, relative in files:
         path = _dataset_file(final, relative, data)
         artifact = artifacts.get(name) if isinstance(artifacts, dict) else None
         if (
@@ -173,7 +193,7 @@ def resolve_dataset_bundle(
                 )
             )
         ):
-            raise ValueError(f"dataset manifest path or hash mismatch: {path}")
+            raise ValueError(f"dataset artifact path or hash mismatch: {path}")
 
     settings = summary.get("settings")
     chunk_size = settings.get(layout.size_key) if isinstance(settings, dict) else None

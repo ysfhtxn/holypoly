@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from holypoly.core.config import AppConfig, TrainingConfig
+from holypoly.models.length_head_config import integral_head_options
 
 
 class TrainingLaunchError(ValueError):
@@ -100,6 +101,26 @@ def launch_training(
     ]
     if training.data_order_seed is not None:
         command.extend(("--data-order-seed", str(training.data_order_seed)))
+    if (
+        training.head_type != "legacy"
+        or training.length_head_type != "sum_mean_duration"
+    ):
+        command.extend(
+            (
+                "--head-type",
+                training.head_type,
+                "--length-head-type",
+                training.length_head_type,
+            )
+        )
+        for name, value in integral_head_options(vars(training)).items():
+            option = "--" + name.replace("_", "-")
+            if name == "use_exit_bias":
+                command.append(option if value else "--no-use-exit-bias")
+            elif name == "s_local_clamp":
+                command.extend((option, *(str(bound) for bound in value)))
+            else:
+                command.extend((option, str(value)))
     if dry_run:
         command.append("--dry-run")
     if resume:

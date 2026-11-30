@@ -10,7 +10,10 @@ from itertools import groupby
 from statistics import mean, median, pstdev
 from typing import Any
 
+from holypoly.datasets.prepare import move_bounds
+
 TIMING_REFERENCE_SCHEMA = "generic-nonpoly-timing-v1"
+WHOLE_READ_TIMING_SCHEMA = "whole-read-move-timing-v1"
 
 
 @dataclass(frozen=True)
@@ -59,8 +62,43 @@ def missing_timing_reference(reason: str) -> dict[str, str | int | float]:
     }
 
 
-def timing_vector(row: dict[str, object]) -> tuple[float, float, float]:
-    """Encode [log1p(samples/base), log-rate dispersion, available] without fitting."""
+def missing_whole_read_timing(reason: str) -> dict[str, str | int | float]:
+    """Retain a read whose full basecall cannot provide provisional timing."""
+    return {
+        "reference_available": 0,
+        "reference_status": reason,
+        "reference_samples_per_base": "",
+        "called_start_sample": "",
+        "called_end_sample": "",
+        "called_bases": "",
+    }
+
+
+def whole_read_timing_from_record(record: Any) -> dict[str, str | int | float]:
+    """Use the called span [start,end) in raw samples and the full called base count."""
+    if any(op == 5 for op, _ in (record.cigartuples or [])):
+        return missing_whole_read_timing("hard_clipped_basecall")
+    called_bases = record.query_length
+    try:
+        start, end = move_bounds(record, 0, called_bases)
+    except (ValueError, KeyError) as error:
+        return missing_whole_read_timing(str(error))
+    if start >= end:
+        return missing_whole_read_timing("empty_called_signal_span")
+    return {
+        "reference_available": 1,
+        "reference_status": "ok",
+        "reference_samples_per_base": (end - start) / called_bases,
+        "called_start_sample": start,
+        "called_end_sample": end,
+        "called_bases": called_bases,
+    }
+
+
+def timing_vector(
+    row: dict[str, object], *, whole_read: bool = False
+) -> tuple[float, float, float]:
+    """Encode [log1p(samples/base), window dispersion or 0, availability]."""
     if str(row["reference_available"]) == "0":
         if row["reference_status"] == "ok":
             raise ValueError("missing timing reference cannot have status ok")
@@ -68,7 +106,9 @@ def timing_vector(row: dict[str, object]) -> tuple[float, float, float]:
     if str(row["reference_available"]) != "1" or row["reference_status"] != "ok":
         raise ValueError("invalid timing availability/status")
     rate = float(row["reference_samples_per_base"])  # type: ignore[arg-type]
-    dispersion = float(row["reference_log_rate_sd"])  # type: ignore[arg-type]
+    dispersion = (
+        0.0 if whole_read else float(row["reference_log_rate_sd"])  # type: ignore[arg-type]
+    )
     if (
         not math.isfinite(rate)
         or rate <= 0

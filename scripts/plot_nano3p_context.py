@@ -34,6 +34,10 @@ def plot_context(
     focus_max_nt: float | None = None,
     tailfindr_groups: dict[str, dict] | None = None,
     local_tools: tuple[str, ...] = TOOLS,
+    run_label: str | None = None,
+    comparison_notes: tuple[str, ...] | None = None,
+    training_lengths_nt: tuple[int, ...] | None = None,
+    output_stem: str | None = None,
 ) -> list[dict]:
     """Draw conditional positive lengths without pooling or mapping source labels.
 
@@ -41,6 +45,8 @@ def plot_context(
     suffix determines display spacing only, not an asserted per-read true length.
     Combined layout uses one axis with numeric cDNA spacing and labeled RNA
     categories; an optional additional focus view retains full-subset statistics.
+    Training-result callers can supply a run label, explicit output semantics,
+    and training lengths without changing any reference-tool distributions.
     """
     if not local_tools or len(set(local_tools)) != len(local_tools):
         raise ValueError("select distinct local tools")
@@ -100,7 +106,9 @@ def plot_context(
     if tailfindr_groups and not combined:
         raise ValueError("tailfindr context requires the combined layout")
     figure.suptitle(
-        "Poly(A/T) lengths: local cDNA, Nano3P-seq and tailfindr RNA/DNA"
+        f"Poly(A/T) length comparison | {run_label}"
+        if run_label
+        else "Poly(A/T) lengths: local cDNA, Nano3P-seq and tailfindr RNA/DNA"
         if has_dna
         else "Poly(A) lengths: fixed-len, Nano3P-seq and tailfindr source data"
         if tailfindr_groups
@@ -110,7 +118,16 @@ def plot_context(
     )
     figure.legend(
         handles=[
-            Patch(facecolor=COLORS[t], label=t + ("*" if t == "PolyAnalysis" else ""))
+            Patch(
+                facecolor=COLORS[t],
+                label=(
+                    "Holypoly (test reads)"
+                    if run_label and t == "Holypoly"
+                    else "Dorado (original holdout)"
+                    if run_label and t == "Dorado"
+                    else t + ("*" if t == "PolyAnalysis" else "")
+                ),
+            )
             for t in local_tools
         ]
         + [Patch(facecolor=PUBLISHED_COLOR, label="Nano3P-seq (different dataset)")]
@@ -371,7 +388,16 @@ def plot_context(
         axes[0].set(
             xticks=[*numeric_groups, *rna_positions, *tail_positions],
             xticklabels=[
-                *(str(value) for value in numeric_groups),
+                *(
+                    f"{value}\n(unseen)"
+                    if training_lengths_nt is not None
+                    and value in lengths
+                    and value not in training_lengths_nt
+                    else "0\nnegative"
+                    if value == 0 and run_label
+                    else str(value)
+                    for value in numeric_groups
+                ),
                 *(f"{group}\nRNA" for group in rna),
                 *(
                     source.get("display_label", f"tailfindr\n{group}")
@@ -496,9 +522,15 @@ def plot_context(
             "Group counts and excluded statuses are in source tables. "
             "Different datasets give descriptive context; no accuracy ranking.",
         )
+    if training_lengths_nt is not None:
+        unseen = sorted(lengths - set(training_lengths_nt))
+        for length in unseen:
+            axes[0].axvspan(length - 3, length + 3, color="#E8EDF3", zorder=0)
+    if comparison_notes is not None:
+        notes = comparison_notes
     for index, note in enumerate(notes):
         figure.text(0.055, 0.235 - 0.032 * index, note, fontsize=8)
-    stem = (
+    stem = output_stem or (
         "fixed_len_with_nano3p_tailfindr_combined"
         if tailfindr_groups
         else "fixed_len_with_nano3p_combined"

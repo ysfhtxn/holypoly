@@ -13,6 +13,7 @@
 | 配套 reference-head、联合训练及恢复 | [reference_joint_training.md](reference_joint_training.md) |
 | checkpoint 保存与历史兼容 | [checkpoints.md](checkpoints.md) |
 | validation/test 与绘图 | [evaluate_model.md](evaluate_model.md) |
+| 保留标称长度组，检验插值与外推 | [length_generalization.md](length_generalization.md) |
 | 输出目录与命名 | [result_layout.md](result_layout.md) |
 
 ## 预测与独立比较

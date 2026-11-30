@@ -1,0 +1,36 @@
+{
+  "reference": "fixed_len_ref.fa",
+  "sources": [
+    {
+      "name": "poly2p5per",
+      "bonito_bam": "basecalls/poly2p5per/basecalls.bam",
+      "dorado_bam": "dorado_calls/poly2p5per/dorado_basecalls.bam",
+      "pod5_dir": "pod5/poly2p5per"
+    },
+    {
+      "name": "poly0per",
+      "bonito_bam": "basecalls/poly0per/basecalls.bam",
+      "dorado_bam": "dorado_calls/poly0per/dorado_basecalls.bam",
+      "pod5_dir": "pod5/poly0per"
+    }
+  ],
+  "split_manifests": [
+    "metadata/poly2p5per-head-poly-v4-polyA-5000pergroup-20261028-164859/manifest.tsv",
+    "metadata/poly2p5per-head-poly-v4-polyAT-balanced-5000pergroup/manifest.tsv",
+    "metadata/poly0per-head-poly-v4-polyA-6000pergroup/manifest.tsv"
+  ],
+  "seed": 20260923,
+  "per_stratum": 20,
+  "model_input_samples": 12000,
+  "minimum_candidate_samples": 12,
+  "min_mapping_quality": 20,
+  "anchor_bases": 24,
+  "anchor_error_rate": 0.1,
+  "head_target_bases": 96,
+  "head_margin_bases": 32,
+  "head_min_base_quality": 15,
+  "head_max_homopolymer": 4,
+  "head_max_signal_samples": 4096,
+  "timing_reference_enabled": false,
+  "independent_measurements": null
+}

@@ -151,3 +151,32 @@ bash scripts/run_joint_training.sh --dataset-dir "$QC_DATASET" configs/local.yam
 选择明确的物理 GPU 编号；去掉 `--dry-run` 才开始训练。输出沿用既有外部
 `results/training_evaluation/<实验ID>` 布局。结果仍应作为筛选后的构建弱标签实验报告，
 不能当作正式逐 read 准确率或跨批次泛化证据。
+
+## 给成品数据集补配全 read 计时
+
+从已经完成的 head-free QC 数据集派生新目录。新目录复制长度和序列清单，
+继承已有 read、split、弱标签及 head-free 信号区间，并增加
+`timing/whole_read_timing.tsv`。Dorado moves 给出整条 basecall 的起止采样点，
+其跨度除以整条 basecall 的碱基数得到 samples/base。计时不可用的 read 保留，
+表中记录原因。构建摘要绑定父数据集、清单和计时表的 SHA256。
+
+```bash
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+PARENT="metadata/<completed-head-free-qc>"
+DERIVED="metadata/<new-whole-read-timing-dataset>"
+src/bonito/.venv/bin/python -m holypoly.datasets.build_whole_read_timing \
+  --config configs/local.yaml --dataset-dir "$PARENT" --output-dir "$DERIVED"
+```
+
+确认资源计划后在末尾加 `--run`，会顺序读取配套 Dorado BAM 一次，
+使用 CPU。用新目录启动时，训练与测试自动接入同一张计时表。
+
+```bash
+GPU_ID=0 EPOCHS=5 BATCH_SIZE=32 EVAL_BATCH_SIZE=4 \
+bash scripts/run_joint_training.sh --dataset-dir "$DERIVED" configs/local.yaml --dry-run
+```
+
+去掉 `--dry-run` 启动训练。TCN 长度回归使用全 read samples/base 和
+候选采样时长除以该速率的比值，计时缺失时从原信号分支输出。全 read
+计时包含 Poly 区域的 basecall，用构建标称长度做分组评估时应同时查看
+60/80 和 0/20 nt 组。设置 `USE_TIMING_REFERENCE=0` 可在同一套 read 上运行对照。

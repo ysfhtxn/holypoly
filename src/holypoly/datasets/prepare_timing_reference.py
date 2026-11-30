@@ -8,6 +8,7 @@ import json
 import sys
 import time
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
 from itertools import islice
@@ -23,9 +24,11 @@ from holypoly.inference.timing_reference import (
     TIMING_REFERENCE_SCHEMA,
     TimingWindowConfig,
     missing_timing_reference,
+    missing_whole_read_timing,
     timing_reference_from_record,
+    whole_read_timing_from_record,
 )
-from holypoly.training.data import load_training_manifest
+from holypoly.training.data import PolyTrainingRecord, load_training_manifest
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,6 +54,69 @@ def _write_table(path: Path, rows: list[dict[str, Any]]) -> None:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter="\t")
         writer.writeheader()
         writer.writerows(rows)
+
+
+def scan_timing_references(
+    bam: Path,
+    wanted: Mapping[str, PolyTrainingRecord],
+    *,
+    max_records: int = 0,
+    whole_read: bool = False,
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], int, float]:
+    """Extract timing for selected primary reads in one read-only BAM pass."""
+    before = bam.stat()
+    missing = missing_whole_read_timing if whole_read else missing_timing_reference
+    extracted: dict[str, dict[str, Any]] = {}
+    windows: list[dict[str, Any]] = []
+    scanned, started, last_progress = 0, time.monotonic(), time.monotonic()
+    with pysam.AlignmentFile(str(bam), "rb", check_sq=False) as source:
+        for record in islice(source.fetch(until_eof=True), max_records or None):
+            scanned += 1
+            if time.monotonic() - last_progress >= 15:
+                print(
+                    f"BAM records scanned: {scanned:,}; "
+                    f"selected: {len(extracted):,}/{len(wanted):,}",
+                    flush=True,
+                )
+                last_progress = time.monotonic()
+            if (
+                record.is_secondary
+                or record.is_supplementary
+                or record.query_name not in wanted
+            ):
+                continue
+            read_id = str(record.query_name)
+            if read_id in extracted:
+                raise ValueError("duplicate selected primary BAM read")
+            manifest_row = wanted[read_id]
+            if (
+                record.has_tag("ns")
+                and record.has_tag("mv")
+                and not signal_lengths_agree(
+                    manifest_row.raw_signal_length,
+                    int(record.get_tag("ns")),
+                    int(record.get_tag("mv")[0]) if record.get_tag("mv") else 0,
+                )
+            ):
+                extracted[read_id] = missing("raw_signal_length_mismatch")
+            elif whole_read:
+                orientation = "reverse" if record.is_reverse else "forward"
+                if (
+                    orientation != manifest_row.orientation
+                    or not record.has_tag("fn")
+                    or record.get_tag("fn") != manifest_row.pod5_path.name
+                ):
+                    extracted[read_id] = missing("source_alignment_or_pod5_mismatch")
+                else:
+                    extracted[read_id] = whole_read_timing_from_record(record)
+            else:
+                values, details = timing_reference_from_record(record)
+                extracted[read_id] = values
+                windows.extend({"read_id": read_id, **row} for row in details)
+    after = bam.stat()
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise ValueError("source BAM changed during extraction")
+    return extracted, windows, scanned, time.monotonic() - started
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
@@ -116,50 +182,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         return summary
     output.mkdir(parents=True)
     (output / "plan.json").write_text(json.dumps(summary, indent=2) + "\n")
-    extracted: dict[str, dict[str, Any]] = {}
-    windows: list[dict[str, Any]] = []
-    scanned, started, last_progress = 0, time.monotonic(), time.monotonic()
-    with pysam.AlignmentFile(str(bam), "rb", check_sq=False) as source:
-        for record in islice(source.fetch(until_eof=True), args.max_records or None):
-            scanned += 1
-            if time.monotonic() - last_progress >= 15:
-                print(
-                    f"BAM records scanned: {scanned:,}; "
-                    f"selected: {len(extracted):,}/{len(wanted):,}",
-                    flush=True,
-                )
-                last_progress = time.monotonic()
-            if (
-                record.is_secondary
-                or record.is_supplementary
-                or record.query_name not in wanted
-            ):
-                continue
-            read_id = str(record.query_name)
-            if read_id in extracted:
-                raise ValueError(
-                    "duplicate selected primary BAM read; refusing ambiguous evidence"
-                )
-            if (
-                record.has_tag("ns")
-                and record.has_tag("mv")
-                and not signal_lengths_agree(
-                    wanted[read_id].raw_signal_length,
-                    int(record.get_tag("ns")),
-                    int(record.get_tag("mv")[0]) if record.get_tag("mv") else 0,
-                )
-            ):
-                values = missing_timing_reference("raw_signal_length_mismatch")
-                details: list[dict[str, Any]] = []
-            else:
-                values, details = timing_reference_from_record(record)
-            extracted[read_id] = values
-            windows.extend({"read_id": read_id, **row} for row in details)
-    if (before.st_size, before.st_mtime_ns) != (
-        bam.stat().st_size,
-        bam.stat().st_mtime_ns,
-    ):
-        raise ValueError("source BAM changed during extraction")
+    extracted, windows, scanned, elapsed = scan_timing_references(
+        bam, wanted, max_records=args.max_records
+    )
     rows = [
         {
             "read_id": row.read_id,
@@ -175,7 +200,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     summary.update(
         timing_table_sha256=sha256(table),
         records_scanned=scanned,
-        elapsed_seconds=time.monotonic() - started,
+        elapsed_seconds=elapsed,
         reference_status_counts=dict(
             Counter(str(row["reference_status"]) for row in rows)
         ),

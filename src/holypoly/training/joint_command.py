@@ -24,11 +24,14 @@ from torch.utils.data import DataLoader
 from holypoly.core.config import load_config
 from holypoly.core.result_paths import training_result_dir
 from holypoly.datasets.prepare_sequence import sha256
+from holypoly.inference.timing_reference import WHOLE_READ_TIMING_SCHEMA
 from holypoly.models.joint_model import JointHolypolyModel, create_joint_optimizer
 from holypoly.models.length_head_config import (
     DEFAULT_TCN_LENGTH_FEATURES,
     DEFAULT_TCN_LENGTH_SUM_SCALE,
     TCN_LENGTH_FEATURES,
+    add_integral_head_arguments,
+    resolve_integral_options,
     validate_tcn_length_features,
     validate_tcn_length_sum_scale,
 )
@@ -39,6 +42,7 @@ from holypoly.training.data import (
     PolyTrainingDataset,
     collate_poly_training_examples,
     load_training_manifest,
+    validate_local_speeds,
 )
 from holypoly.training.engine import (
     CheckpointContext,
@@ -73,7 +77,7 @@ from holypoly.training.sequence_data import (
     collate_sequence_examples,
     load_sequence_manifest,
 )
-from holypoly.training.timing_reference import load_timing_references
+from holypoly.training.timing_reference import load_local_speeds, load_timing_references
 
 
 def _validate_resume_metadata(
@@ -252,7 +256,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--chunk-size-samples", type=int, default=12000)
     parser.add_argument("--hidden-features", type=int, default=128)
-    parser.add_argument("--head-type", choices=("legacy", "tcn"), default="legacy")
+    parser.add_argument("--head-type", choices=("legacy", "tcn"))
+    add_integral_head_arguments(parser)
+    parser.add_argument(
+        "--s-local-manifest",
+        type=Path,
+        help="Audited 96-base ordinary-window timing table; "
+        "otherwise use manifest s_local",
+    )
     parser.add_argument(
         "--tcn-length-features",
         choices=TCN_LENGTH_FEATURES,
@@ -270,7 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--use-timing-reference",
         action="store_true",
-        help="Ordinary-window timing fusion (default off); requires an audited table",
+        help="Use an audited table (whole-read for TCN, ordinary windows for sum)",
     )
     parser.add_argument("--timing-reference-manifest", type=Path)
     parser.add_argument("--head-learning-rate", type=float, default=0.001)
@@ -310,10 +321,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     """Validate both manifests before reading model weights, then train one GPU."""
     validate_tcn_length_sum_scale(args.tcn_length_sum_scale)
     validate_tcn_length_features(args.tcn_length_features)
-    if args.head_type == "tcn" and (
-        args.hidden_features != 128 or args.use_timing_reference
-    ):
-        raise ValueError("tcn requires hidden-features=128 and no timing reference")
+    if args.head_type == "tcn" and args.hidden_features != 128:
+        raise ValueError("tcn requires hidden-features=128")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.run_id):
         raise ValueError("run-id must be one directory name")
     if (
@@ -339,11 +348,12 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     for key in (
         "head_learning_rate",
         "encoder_learning_rate",
-        "lambda_basecall",
         "gradient_clip_norm",
     ):
         if not math.isfinite(getattr(args, key)) or getattr(args, key) <= 0:
             raise ValueError(f"{key} must be finite and positive")
+    if not math.isfinite(args.lambda_basecall) or args.lambda_basecall < 0:
+        raise ValueError("lambda_basecall must be finite and nonnegative")
     if (
         args.chunk_size_samples % 12
         or args.random_seed < 0
@@ -356,6 +366,17 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             "invalid chunk size, seed, weight decay or resume/initialization"
         )
     config = load_config(args.config)
+    args.head_type = args.head_type or config.training.head_type
+    integral_options = resolve_integral_options(args, config.training)
+    gated = integral_options["length_head_type"] == "gated_rate_integral"
+    if gated and (args.head_type != "tcn" or args.use_timing_reference):
+        raise ValueError("gated_rate_integral requires TCN without timing residual")
+    if integral_options["poly_stride"] != 6:
+        raise ValueError("poly_stride must match supported Bonito v5 stride=6")
+    if args.head_type == "tcn" and args.hidden_features != 128:
+        raise ValueError("tcn requires hidden-features=128")
+    if args.s_local_manifest is not None and not gated:
+        raise ValueError("s-local-manifest requires gated_rate_integral")
     if config.paths.data_root is None or config.paths.work_root is None:
         raise ValueError("Configure data_root/work_root")
     data, work = (
@@ -434,10 +455,24 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             f"manifest model_input_samples must match --chunk-size-samples "
             f"{args.chunk_size_samples}; found {sorted(input_sizes)}"
         )
+    length_digest, sequence_digest = sha256(manifest), sha256(sequence_path)
     sequence_records = load_sequence_manifest(
-        sequence_path, records, source_manifest_sha256=sha256(manifest), data_root=data
+        sequence_path, records, source_manifest_sha256=length_digest, data_root=data
     )
     timing_references = None
+    local_speeds = None
+    local_speed_path = None
+    if args.s_local_manifest is not None:
+        local_speed_path = (work / args.s_local_manifest).resolve()
+        if not local_speed_path.is_relative_to(work) or local_speed_path.is_relative_to(
+            data
+        ):
+            raise ValueError("s_local table must be inside work_root, outside raw data")
+        local_speeds = load_local_speeds(
+            local_speed_path, records, source_manifest=manifest
+        )
+    if gated:
+        validate_local_speeds(records, local_speeds)
     timing_path = None
     if args.use_timing_reference != (args.timing_reference_manifest is not None):
         raise ValueError(
@@ -448,7 +483,11 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         if not timing_path.is_relative_to(work) or timing_path.is_relative_to(data):
             raise ValueError("timing table must be inside work_root, outside raw data")
         timing_references = load_timing_references(
-            timing_path, records, source_manifest=manifest
+            timing_path,
+            records,
+            source_manifest=manifest,
+            whole_read=args.head_type == "tcn",
+            sequence_manifest_sha256=sequence_digest,
         )
     sequence_counts = Counter(r.split.value for r in sequence_records)
     if not sequence_counts["train"] or not sequence_counts["validation"]:
@@ -494,9 +533,9 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     joint_config: dict[str, Any] = {
         "schema": "reference-head-joint-v1",
         "length_manifest": str(manifest),
-        "length_manifest_sha256": sha256(manifest),
+        "length_manifest_sha256": length_digest,
         "sequence_manifest": str(sequence_path),
-        "sequence_manifest_sha256": sha256(sequence_path),
+        "sequence_manifest_sha256": sequence_digest,
         "reference_sha256": sequence_records[0].reference_sha256,
         "model_dir": str(model_dir),
         "model_config_sha256": sha256(model_dir / "config.toml"),
@@ -523,6 +562,19 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             joint_config["tcn_length_sum_scale"] = args.tcn_length_sum_scale
         if args.tcn_length_features != "sum":
             joint_config["tcn_length_features"] = args.tcn_length_features
+    if gated:
+        joint_config.update(integral_options)
+        joint_config["s_local_clamp"] = list(integral_options["s_local_clamp"])
+        joint_config["s_local_source"] = (
+            "audited_96_base_windows"
+            if local_speed_path is not None
+            else "manifest_s_local"
+        )
+        if local_speed_path is not None:
+            joint_config.update(
+                s_local_manifest_sha256=sha256(local_speed_path),
+                s_local_summary_sha256=sha256(local_speed_path.parent / "summary.json"),
+            )
     if args.supervise_status:
         # Absence preserves exact configuration equality for old joint resumes.
         joint_config.update(
@@ -546,6 +598,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             timing_reference_manifest_sha256=sha256(timing_path),
             timing_reference_summary_sha256=sha256(timing_path.parent / "summary.json"),
         )
+        if args.head_type == "tcn":
+            joint_config["timing_reference_schema"] = WHOLE_READ_TIMING_SCHEMA
     summary = {
         "started_utc": datetime.now(UTC).isoformat(),
         "command": [
@@ -721,6 +775,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                 collate_poly_training_examples,
                 supervise_status=args.supervise_status,
                 timing_references=timing_references,
+                local_speeds=local_speeds,
+                require_s_local=gated,
             ),
             num_workers=0,
         )
@@ -747,6 +803,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         head_type=args.head_type,
         tcn_length_sum_scale=args.tcn_length_sum_scale,
         tcn_length_features=args.tcn_length_features,
+        **integral_options,
     ).to(device)
     optimizer = create_joint_optimizer(
         model,
@@ -922,6 +979,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                     loss_config=asdict(weights),
                     joint_config=joint_config,
                 )
+                row.update(model.length_head_scalars())
                 row["stage_seconds"] = {
                     key: seconds
                     for key, seconds in timings.items()
@@ -951,6 +1009,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                 {
                     "epoch": epoch,
                     "validation_length_mae_nt": validation.length_mae_nt,
+                    **model.length_head_scalars(),
                     **val_sequence,
                 }
             ),

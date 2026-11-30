@@ -21,6 +21,8 @@ import torch
 from tqdm import tqdm
 
 from holypoly.core.config import load_config
+from holypoly.datasets.prepare_sequence import sha256
+from holypoly.inference.timing_reference import WHOLE_READ_TIMING_SCHEMA
 from holypoly.models.model import (
     HolypolyModel,
     head_config_from_checkpoint,
@@ -35,10 +37,11 @@ from holypoly.training.data import (
     PolyTrainingRecord,
     collate_poly_training_examples,
     load_training_manifest,
+    validate_local_speeds,
 )
 from holypoly.training.engine import require_single_cuda_device, set_random_seed
 from holypoly.training.launcher import resolve_training_paths
-from holypoly.training.timing_reference import load_timing_references
+from holypoly.training.timing_reference import load_local_speeds, load_timing_references
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,6 +53,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--model-dir", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--s-local-manifest", type=Path)
+    parser.add_argument("--force-zero-exit-bias", action="store_true")
     parser.add_argument(
         "--timing-reference-manifest",
         type=Path,
@@ -130,6 +135,8 @@ def predict_reads(
     batch_size: int,
     show_progress: bool = False,
     timing_references: dict[str, tuple[float, float, float]] | None = None,
+    local_speeds: dict[str, float] | None = None,
+    force_zero_exit_bias: bool = False,
 ) -> list[dict[str, Any]]:
     """Run eval/inference mode on [batch, 1, samples] float32 signal chunks.
 
@@ -139,13 +146,19 @@ def predict_reads(
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
     model.eval()
+    gated = model.head_config.get("length_head_type") == "gated_rate_integral"
+    if gated:
+        validate_local_speeds(dataset.records, local_speeds)
     rows = [_empty_prediction(record) for record in dataset.records]
     pending: list[tuple[int, PolyTrainingExample]] = []
 
     def flush() -> None:
         """Predict one batch and map chunk-relative intervals to raw samples."""
         batch = collate_poly_training_examples(
-            [example for _, example in pending], timing_references=timing_references
+            [example for _, example in pending],
+            timing_references=timing_references,
+            local_speeds=local_speeds,
+            require_s_local=gated,
         )
         output = model(
             batch.signal.to(device),
@@ -155,6 +168,12 @@ def predict_reads(
                 if batch.timing_reference is not None
                 else {}
             ),
+            **(
+                {"s_local": batch.s_local.to(device)}
+                if batch.s_local is not None
+                else {}
+            ),
+            **({"force_zero_exit_bias": True} if force_zero_exit_bias else {}),
         )
         shared_logits = (
             output.location.status_logits + output.length.status_logits
@@ -462,6 +481,35 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     set_random_seed(int(payload["random_seed"]))
     state = payload["model_state_dict"]
     head_config = head_config_from_checkpoint(payload)
+    gated = head_config.get("length_head_type") == "gated_rate_integral"
+    local_speeds = None
+    speed_path = getattr(args, "s_local_manifest", None)
+    saved_speed = payload.get("joint_config") or {}
+    if gated and saved_speed.get("s_local_manifest_sha256") and speed_path is None:
+        raise ValueError("checkpoint requires its matching --s-local-manifest")
+    if speed_path is not None:
+        if not gated:
+            raise ValueError("s-local-manifest requires gated_rate_integral")
+        speed_path = (paths.work_root / speed_path).resolve()
+        if not speed_path.is_relative_to(paths.work_root) or speed_path.is_relative_to(
+            paths.data_root
+        ):
+            raise ValueError("s_local table must be inside work_root, outside raw data")
+        saved = saved_speed
+        if saved.get("s_local_manifest_sha256") not in (
+            None,
+            sha256(speed_path),
+        ) or saved.get("s_local_summary_sha256") not in (
+            None,
+            sha256(speed_path.parent / "summary.json"),
+        ):
+            raise ValueError("s_local table differs from checkpoint provenance")
+        local_speeds = load_local_speeds(
+            speed_path, records, source_manifest=paths.manifest_path
+        )
+        summary["s_local_manifest"] = str(speed_path)
+    if gated:
+        validate_local_speeds(selected, local_speeds)
     timing_references = None
     timing_path = getattr(args, "timing_reference_manifest", None)
     if bool(head_config.get("use_timing_reference", False)) != (
@@ -477,16 +525,25 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             paths.work_root
         ) or timing_path.is_relative_to(paths.data_root):
             raise ValueError("timing table must be inside work_root, outside raw data")
-        timing_references = load_timing_references(
-            timing_path, records, source_manifest=paths.manifest_path
-        )
-        saved_timing = (payload.get("joint_config") or {}).get(
-            "timing_reference_manifest_sha256"
-        )
-        from holypoly.datasets.prepare_sequence import sha256
-
+        whole_read = head_config.get("head_type") == "tcn"
+        saved_joint = payload.get("joint_config") or {}
+        saved_timing = saved_joint.get("timing_reference_manifest_sha256")
         if saved_timing is not None and sha256(timing_path) != saved_timing:
             raise ValueError("evaluation timing table differs from checkpoint")
+        if whole_read and (
+            saved_timing is None
+            or saved_joint.get("timing_reference_schema") != WHOLE_READ_TIMING_SCHEMA
+            or saved_joint.get("timing_reference_summary_sha256")
+            != sha256(timing_path.parent / "summary.json")
+        ):
+            raise ValueError("whole-read timing metadata differs from checkpoint")
+        timing_references = load_timing_references(
+            timing_path,
+            records,
+            source_manifest=paths.manifest_path,
+            whole_read=whole_read,
+            sequence_manifest_sha256=saved_joint.get("sequence_manifest_sha256"),
+        )
         summary["timing_reference_manifest"] = str(timing_path)
     model = HolypolyModel(
         load_bonito_v5_model(paths.bonito_model, device=str(device)),
@@ -505,6 +562,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         batch_size=args.batch_size,
         show_progress=True,
         timing_references=timing_references,
+        local_speeds=local_speeds,
+        force_zero_exit_bias=getattr(args, "force_zero_exit_bias", False),
     )
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -521,6 +580,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         for key, group in sorted(grouped.items())
     ]
     summary.update(
+        **model.length_head_scalars(
+            force_zero_exit_bias=getattr(args, "force_zero_exit_bias", False)
+        ),
         metrics=agreement_metrics(rows),
         label_sources=dict(Counter(r.label_source for r in selected)),
         finished_utc=datetime.now(UTC).isoformat(),

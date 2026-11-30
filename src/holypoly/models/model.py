@@ -11,8 +11,10 @@ from torch import Tensor, nn
 from holypoly.models.length_head_config import (
     DEFAULT_TCN_LENGTH_FEATURES,
     DEFAULT_TCN_LENGTH_SUM_SCALE,
+    integral_head_options,
     validate_head_type,
     validate_length_head_mode,
+    validate_length_head_type,
     validate_tcn_length_features,
     validate_tcn_length_sum_scale,
 )
@@ -39,6 +41,13 @@ class HolypolyModel(nn.Module):
         head_type: str = "legacy",
         tcn_length_sum_scale: float = DEFAULT_TCN_LENGTH_SUM_SCALE,
         tcn_length_features: str = DEFAULT_TCN_LENGTH_FEATURES,
+        length_head_type: str = "sum_mean_duration",
+        poly_stride: int = 6,
+        rate_beta: float = 0.25,
+        init_alpha: float = 0.83,
+        use_exit_bias: bool = False,
+        b_exit_max: float = 10.0,
+        s_local_clamp: tuple[float, float] = (4.0, 60.0),
     ) -> None:
         super().__init__()
         self.head_config = {
@@ -56,6 +65,21 @@ class HolypolyModel(nn.Module):
             )
         if use_timing_reference:
             self.head_config["use_timing_reference"] = True
+        validate_length_head_type(length_head_type)
+        integral_options = integral_head_options(
+            {
+                "poly_stride": poly_stride,
+                "rate_beta": rate_beta,
+                "init_alpha": init_alpha,
+                "use_exit_bias": use_exit_bias,
+                "b_exit_max": b_exit_max,
+                "s_local_clamp": s_local_clamp,
+            }
+        )
+        if length_head_type == "gated_rate_integral":
+            self.head_config.update(
+                length_head_type=length_head_type, **integral_options
+            )
         self.multitask = BonitoV5MultiTaskModel(
             basecaller,
             hidden_features=hidden_features,
@@ -65,6 +89,8 @@ class HolypolyModel(nn.Module):
             head_type=head_type,
             tcn_length_sum_scale=tcn_length_sum_scale,
             tcn_length_features=tcn_length_features,
+            length_head_type=length_head_type,
+            **integral_options,
         )
         self.freeze_encoder = freeze_encoder
         self.freeze_basecalling_head = freeze_basecalling_head
@@ -91,16 +117,20 @@ class HolypolyModel(nn.Module):
         raw_padding_mask: Tensor | None = None,
         *,
         timing_reference: Tensor | None = None,
+        s_local: Tensor | None = None,
+        force_zero_exit_bias: bool = False,
     ) -> BonitoMultiTaskOutput:
         """Return unchanged basecall scores plus location and length outputs."""
-        if timing_reference is not None:
-            return cast(
-                BonitoMultiTaskOutput,
-                self.multitask(
-                    signal, raw_padding_mask, timing_reference=timing_reference
-                ),
-            )
-        return cast(BonitoMultiTaskOutput, self.multitask(signal, raw_padding_mask))
+        return cast(
+            BonitoMultiTaskOutput,
+            self.multitask(
+                signal,
+                raw_padding_mask,
+                timing_reference=timing_reference,
+                s_local=s_local,
+                force_zero_exit_bias=force_zero_exit_bias,
+            ),
+        )
 
     def forward_poly(
         self,
@@ -108,11 +138,18 @@ class HolypolyModel(nn.Module):
         raw_padding_mask: Tensor | None = None,
         *,
         timing_reference: Tensor | None = None,
+        s_local: Tensor | None = None,
+        force_zero_exit_bias: bool = False,
         measure: Any = None,
     ) -> PolyAuxiliaryOutput:
         """Return only auxiliary predictions; keep the full forward unchanged."""
         return self.multitask.forward_poly(
-            signal, raw_padding_mask, timing_reference=timing_reference, measure=measure
+            signal,
+            raw_padding_mask,
+            timing_reference=timing_reference,
+            measure=measure,
+            s_local=s_local,
+            force_zero_exit_bias=force_zero_exit_bias,
         )
 
     def train(self, mode: bool = True) -> Self:
@@ -124,8 +161,21 @@ class HolypolyModel(nn.Module):
 
     def trainable_parameters(self) -> Iterator[nn.Parameter]:
         """Yield only parameters owned by the two Poly heads."""
-        yield from self.location_head.parameters()
-        yield from self.length_head.parameters()
+        for head in (self.location_head, self.length_head):
+            yield from (p for p in head.parameters() if p.requires_grad)
+
+    def length_head_scalars(
+        self, *, force_zero_exit_bias: bool = False
+    ) -> dict[str, float]:
+        """Return current integral parameters in nt/rate units for epoch logs."""
+        if self.head_config.get("length_head_type") != "gated_rate_integral":
+            return {}
+        return {
+            name: float(value.detach())
+            for name, value in self.length_head.integral_scalars(
+                force_zero_exit_bias=force_zero_exit_bias
+            ).items()
+        }
 
     def parameter_counts(self) -> dict[str, int]:
         """Return frozen and trainable parameter counts."""
@@ -162,6 +212,14 @@ def head_config_from_checkpoint(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Restore explicit head architecture, defaulting legacy checkpoints to mean."""
     if "head_config" in payload:
         config = dict(payload["head_config"])
+        length_type = validate_length_head_type(
+            config.get("length_head_type", "sum_mean_duration")
+        )
+        if length_type == "gated_rate_integral":
+            config.update(integral_head_options(config))
+        else:
+            # Preserve exact historical dictionaries for strict initialize/resume.
+            config.pop("length_head_type", None)
         validate_head_type(config.get("head_type", "legacy"))
         validate_length_head_mode(config["length_head_mode"])
         if config.get("head_type") == "tcn":
