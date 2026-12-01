@@ -26,6 +26,7 @@ class PolyLossWeights:
     lambda_status: float = 1.0
     length_loss: str = "log_smooth_l1"
     huber_delta_nt: float = 10.0
+    zero_nt_length_weight: float = 1.0
 
     def __post_init__(self) -> None:
         normalize_loss_config(asdict(self))
@@ -89,16 +90,32 @@ class PolyAuxiliaryLoss(nn.Module):
             raise ValueError("non-failed training lengths must be non-negative")
         if torch.any(length_mask):
             predictions = output.length.length_nt[length_mask]
+            # Keep the historical reduction exactly when no ablation is requested.
+            reduction = "mean" if self.weights.zero_nt_length_weight == 1.0 else "none"
             if self.weights.length_loss == "log_smooth_l1":
                 length_loss = functional.smooth_l1_loss(
-                    torch.log1p(predictions), torch.log1p(valid_lengths)
+                    torch.log1p(predictions),
+                    torch.log1p(valid_lengths),
+                    reduction=reduction,
                 )
             elif self.weights.length_loss == "mae":
-                length_loss = functional.l1_loss(predictions, valid_lengths)
+                length_loss = functional.l1_loss(
+                    predictions, valid_lengths, reduction=reduction
+                )
             else:
                 length_loss = functional.huber_loss(
-                    predictions, valid_lengths, delta=self.weights.huber_delta_nt
+                    predictions,
+                    valid_lengths,
+                    delta=self.weights.huber_delta_nt,
+                    reduction=reduction,
                 )
+            if self.weights.zero_nt_length_weight != 1.0:
+                zero_nt = status_targets[length_mask] == int(ReadStatus.ZERO_NT)
+                read_weights = torch.ones_like(valid_lengths).masked_fill(
+                    zero_nt, self.weights.zero_nt_length_weight
+                )
+                # Divide by all non-failure reads, preserving positive gradients.
+                length_loss = (length_loss * read_weights).mean()
         else:
             length_loss = output.length.length_nt.sum() * 0.0
 

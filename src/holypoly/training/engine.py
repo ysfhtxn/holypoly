@@ -56,6 +56,7 @@ class CheckpointContext:
     learning_rate_changes: tuple[Mapping[str, Any], ...] = ()
     branch_origin: Mapping[str, Any] | None = None
     status_gradient_changes: tuple[Mapping[str, Any], ...] = ()
+    zero_nt_length_weight_changes: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -284,6 +285,10 @@ def save_checkpoint(
         payload["learning_rate_changes"] = list(context.learning_rate_changes)
     if context.status_gradient_changes:
         payload["status_gradient_changes"] = list(context.status_gradient_changes)
+    if context.zero_nt_length_weight_changes:
+        payload["zero_nt_length_weight_changes"] = list(
+            context.zero_nt_length_weight_changes
+        )
     if context.branch_origin is not None:
         payload["branch_origin"] = dict(context.branch_origin)
     if context.input_pipeline is not None:
@@ -302,6 +307,7 @@ def validate_joint_config(
     allow_batch_size_change: bool = False,
     allow_learning_rate_change: bool = False,
     allow_status_gradient_change: bool = False,
+    allow_zero_nt_length_weight_change: bool = False,
 ) -> None:
     """Match joint settings except explicitly permitted training-policy changes."""
     expected = dict(requested) if requested is not None else None
@@ -309,6 +315,19 @@ def validate_joint_config(
         return
     if isinstance(saved, Mapping) and expected is not None:
         mutable_keys = set()
+        if allow_zero_nt_length_weight_change:
+            zero_weights = (
+                saved.get("zero_nt_length_weight", 1.0),
+                expected.get("zero_nt_length_weight", 1.0),
+            )
+            if all(
+                isinstance(weight, int | float)
+                and not isinstance(weight, bool)
+                and math.isfinite(weight)
+                and weight >= 0
+                for weight in zero_weights
+            ):
+                mutable_keys.add("zero_nt_length_weight")
         if allow_status_gradient_change and all(
             type(config.get("isolate_status_gradients", False)) is bool
             for config in (saved, expected)
@@ -358,6 +377,7 @@ def load_checkpoint(
     allow_batch_size_change: bool = False,
     allow_learning_rate_change: bool = False,
     allow_status_gradient_change: bool = False,
+    allow_zero_nt_length_weight_change: bool = False,
 ) -> ResumeState:
     """Restore model, optimizer, epoch, step, and random states."""
     require_single_cuda_device(device)
@@ -370,6 +390,7 @@ def load_checkpoint(
         allow_batch_size_change=allow_batch_size_change,
         allow_learning_rate_change=allow_learning_rate_change,
         allow_status_gradient_change=allow_status_gradient_change,
+        allow_zero_nt_length_weight_change=allow_zero_nt_length_weight_change,
     )
     if joint_config is not None and bool(
         joint_config.get("isolate_status_gradients", False)
@@ -382,8 +403,14 @@ def load_checkpoint(
     requested_loss_config = normalize_loss_config(
         asdict(loss_weights or PolyLossWeights())
     )
+    if joint_config is not None and requested_loss_config[
+        "zero_nt_length_weight"
+    ] != joint_config.get("zero_nt_length_weight", 1.0):
+        raise ValueError("zero_nt_length_weight differs between loss and joint config")
     # Delta has no effect outside Huber; still retain it in every saved record.
     loss_keys = ["lambda_location", "lambda_length", "lambda_status", "length_loss"]
+    if not allow_zero_nt_length_weight_change:
+        loss_keys.append("zero_nt_length_weight")
     if requested_loss_config["length_loss"] == "huber":
         loss_keys.append("huber_delta_nt")
     if any(saved_loss_config[key] != requested_loss_config[key] for key in loss_keys):

@@ -23,6 +23,7 @@ def normalize_loss_config(values: Mapping[str, object]) -> dict[str, str | float
         ("lambda_length", 1.0),
         ("lambda_status", 1.0),
         ("huber_delta_nt", 10.0),
+        ("zero_nt_length_weight", 1.0),
     ):
         value = values.get(name, default)
         if (

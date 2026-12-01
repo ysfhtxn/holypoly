@@ -144,6 +144,25 @@ bash scripts/run_joint_training.sh \
 `--lambda-status`、`--lambda-basecall`；`HUBER_DELTA_NT` 对应 `--huber-delta-nt`。
 所有设置进入日志、run summary 和 checkpoint。旧两项 loss 的 run 不会被改写。
 
+### 0 nt 长度回归权重消融
+
+独立联合训练入口支持 `--zero-nt-length-weight`，默认 1 保持原行为。设为 0
+时，`zero_nt` read 继续参与 status CE，但不贡献长度回归梯度；非零 read
+的长度权重不变。加权长度 loss 仍除以原来的非 failure read 数，不按权重和
+或正样本数重新归一化。非默认权重要求开启 status 监督，以使用显式的
+`zero_nt` 状态。该开关不改变标称弱标签、推理输出或评估指标。
+
+从历史 checkpoint 切换权重，必须显式加入
+`--allow-zero-nt-length-weight-change`。使用新 run-id 和 `--resume-from`
+保留原实验及 optimizer 状态；变更记录写入 `zero_nt_length_weight_changes`，
+同时保存在日志、运行汇总和 checkpoint 中。旧 checkpoint 缺失此字段时按 1
+处理；后续严格续训必须再次传入相同权重。
+
+单轮机制对照可从第 3 轮分支，设置 `--epochs 4 --zero-nt-length-weight 0`，
+其余数据、batch、LR、status 策略及 loss 权重与普通续训对照一致。
+固定比较新分支的 `heads.epoch_0004.pt` 与普通对照的第 4 轮，不根据留出
+test 选择 checkpoint。自动 validation 最佳模型仍可能是继承的旧 epoch。
+
 ### TCN status 梯度隔离对照
 
 `--isolate-status-gradients` 是默认关闭的实验开关。启用后，仅在两个现有

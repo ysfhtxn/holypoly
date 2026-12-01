@@ -92,6 +92,7 @@ def _validate_resume_metadata(
     allow_learning_rate_change: bool = True,
     historical_branch: bool = False,
     allow_status_gradient_change: bool = False,
+    allow_zero_nt_length_weight_change: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate mixed-batch epoch history without rewriting any completed records."""
     saved_config = payload.get("joint_config")
@@ -101,6 +102,7 @@ def _validate_resume_metadata(
         allow_batch_size_change=allow_batch_size_change,
         allow_learning_rate_change=allow_learning_rate_change,
         allow_status_gradient_change=allow_status_gradient_change,
+        allow_zero_nt_length_weight_change=allow_zero_nt_length_weight_change,
     )
     epoch, step = payload["epoch"], payload["global_step"]
     if target_epochs <= epoch:
@@ -133,6 +135,7 @@ def _validate_resume_metadata(
             allow_batch_size_change=True,
             allow_learning_rate_change=True,
             allow_status_gradient_change=True,
+            allow_zero_nt_length_weight_change=True,
         )
     if not (result_dir / "basecalling_validation_baseline.json").is_file():
         raise ValueError("resume requires the original basecalling validation baseline")
@@ -147,6 +150,7 @@ def _validate_resume_metadata(
         allow_batch_size_change=True,
         allow_learning_rate_change=True,
         allow_status_gradient_change=True,
+        allow_zero_nt_length_weight_change=True,
     )
     changes = list(payload.get("length_batch_size_changes", []))
     old_size = saved_config["length_batch_size"]
@@ -331,6 +335,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lambda-length", type=float)
     parser.add_argument("--lambda-status", type=float)
     parser.add_argument(
+        "--zero-nt-length-weight",
+        type=float,
+        default=1.0,
+        help="Zero-nt regression weight; keep the original non-failure denominator",
+    )
+    parser.add_argument(
+        "--allow-zero-nt-length-weight-change",
+        action="store_true",
+        help="Explicitly allow changing only the zero-nt regression weight on restore",
+    )
+    parser.add_argument(
         "--supervise-status",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -360,6 +375,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
 def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     """Validate both manifests before reading model weights, then train one GPU."""
+    if args.zero_nt_length_weight != 1.0 and not args.supervise_status:
+        raise ValueError("zero-nt length weighting requires status supervision")
     validate_tcn_length_sum_scale(args.tcn_length_sum_scale)
     validate_tcn_length_features(args.tcn_length_features)
     if args.head_type == "tcn" and args.hidden_features != 128:
@@ -558,6 +575,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             **vars(config.auxiliary_loss),
             "length_loss": "huber",
             "huber_delta_nt": args.huber_delta_nt,
+            "zero_nt_length_weight": args.zero_nt_length_weight,
             **({"lambda_location": 0.0} if args.supervise_status else {}),
             **(
                 {"lambda_length": args.lambda_length}
@@ -601,6 +619,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         "boundary_source": "dorado_moves_provisional",
         "crf_frozen": True,
     }
+    if weights.zero_nt_length_weight != 1.0:
+        joint_config["zero_nt_length_weight"] = weights.zero_nt_length_weight
     if args.head_type != "legacy":
         joint_config["head_type"] = args.head_type
         # Missing in old runs means an unscaled sum; retain their resume config
@@ -698,6 +718,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     batch_size_changes: list[dict[str, Any]] = []
     learning_rate_changes: list[dict[str, Any]] = []
     status_gradient_changes: list[dict[str, Any]] = []
+    zero_nt_length_weight_changes: list[dict[str, Any]] = []
     branch = None
     restore_checkpoint = checkpoint
     restore_log, restore_result = log, result_dir
@@ -731,6 +752,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             recorded_utc=summary["started_utc"],
             historical_branch=branch is not None,
             allow_status_gradient_change=args.allow_status_gradient_change,
+            allow_zero_nt_length_weight_change=args.allow_zero_nt_length_weight_change,
         )
         original_summary = json.loads((restore_result / "run_summary.json").read_text())
         if branch is not None:
@@ -746,6 +768,22 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         status_gradient_changes = _resume_status_gradient_changes(
             payload, joint_config, summary["started_utc"]
         )
+        zero_nt_length_weight_changes = list(
+            payload.get("zero_nt_length_weight_changes", [])
+        )
+        old_zero_weight = normalize_loss_config(payload.get("loss_config", {}))[
+            "zero_nt_length_weight"
+        ]
+        if old_zero_weight != weights.zero_nt_length_weight:
+            zero_nt_length_weight_changes.append(
+                {
+                    "after_epoch": payload["epoch"],
+                    "global_step": payload["global_step"],
+                    "from_weight": old_zero_weight,
+                    "to_weight": weights.zero_nt_length_weight,
+                    "recorded_utc": summary["started_utc"],
+                }
+            )
         frozen_monitor = payload.get("input_pipeline", {}).get(
             "frozen_sequence_monitor", "per-step"
         )
@@ -754,6 +792,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         summary["learning_rate_changes"] = learning_rate_changes
         if status_gradient_changes:
             summary["status_gradient_changes"] = status_gradient_changes
+        if zero_nt_length_weight_changes:
+            summary["zero_nt_length_weight_changes"] = zero_nt_length_weight_changes
         if batch_size_changes:
             print(
                 "Length batch size changes are recorded. One sequence batch per "
@@ -911,6 +951,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             allow_batch_size_change=args.allow_batch_size_change,
             allow_learning_rate_change=args.allow_learning_rate_change,
             allow_status_gradient_change=args.allow_status_gradient_change,
+            allow_zero_nt_length_weight_change=args.allow_zero_nt_length_weight_change,
         )
         start_epoch, step = state.epoch, state.global_step
         if (start_epoch, step) != resume_position:
@@ -988,6 +1029,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         learning_rate_changes=tuple(learning_rate_changes),
         branch_origin=summary.get("branch_origin"),
         status_gradient_changes=tuple(status_gradient_changes),
+        zero_nt_length_weight_changes=tuple(zero_nt_length_weight_changes),
     )
     criterion = PolyAuxiliaryLoss(weights)
     for epoch in range(start_epoch + 1, args.epochs + 1):
@@ -1049,6 +1091,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                     row["learning_rate_changes"] = learning_rate_changes
                 if status_gradient_changes:
                     row["status_gradient_changes"] = status_gradient_changes
+                if zero_nt_length_weight_changes:
+                    row["zero_nt_length_weight_changes"] = zero_nt_length_weight_changes
                 if split_name == "train" and profile:
                     row["batch_profile"] = profile
                 stream.write(json.dumps(row) + "\n")
