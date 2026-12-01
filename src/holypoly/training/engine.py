@@ -55,6 +55,7 @@ class CheckpointContext:
     input_pipeline: Mapping[str, Any] | None = None
     learning_rate_changes: tuple[Mapping[str, Any], ...] = ()
     branch_origin: Mapping[str, Any] | None = None
+    status_gradient_changes: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -281,6 +282,8 @@ def save_checkpoint(
         payload["length_batch_size_changes"] = list(context.length_batch_size_changes)
     if context.learning_rate_changes:
         payload["learning_rate_changes"] = list(context.learning_rate_changes)
+    if context.status_gradient_changes:
+        payload["status_gradient_changes"] = list(context.status_gradient_changes)
     if context.branch_origin is not None:
         payload["branch_origin"] = dict(context.branch_origin)
     if context.input_pipeline is not None:
@@ -298,13 +301,19 @@ def validate_joint_config(
     *,
     allow_batch_size_change: bool = False,
     allow_learning_rate_change: bool = False,
+    allow_status_gradient_change: bool = False,
 ) -> None:
-    """Match joint settings except explicitly permitted batch/rate changes."""
+    """Match joint settings except explicitly permitted training-policy changes."""
     expected = dict(requested) if requested is not None else None
     if saved == expected:
         return
     if isinstance(saved, Mapping) and expected is not None:
         mutable_keys = set()
+        if allow_status_gradient_change and all(
+            type(config.get("isolate_status_gradients", False)) is bool
+            for config in (saved, expected)
+        ):
+            mutable_keys.add("isolate_status_gradients")
         if allow_batch_size_change:
             sizes = (saved.get("length_batch_size"), expected.get("length_batch_size"))
             if all(type(size) is int and size > 0 for size in sizes):
@@ -348,6 +357,7 @@ def load_checkpoint(
     joint_config: Mapping[str, Any] | None = None,
     allow_batch_size_change: bool = False,
     allow_learning_rate_change: bool = False,
+    allow_status_gradient_change: bool = False,
 ) -> ResumeState:
     """Restore model, optimizer, epoch, step, and random states."""
     require_single_cuda_device(device)
@@ -359,7 +369,12 @@ def load_checkpoint(
         joint_config,
         allow_batch_size_change=allow_batch_size_change,
         allow_learning_rate_change=allow_learning_rate_change,
+        allow_status_gradient_change=allow_status_gradient_change,
     )
+    if joint_config is not None and bool(
+        joint_config.get("isolate_status_gradients", False)
+    ) != bool(getattr(model, "isolate_status_gradients", False)):
+        raise ValueError("status gradient isolation differs from the model")
     saved_loss_config = payload.get("loss_config")
     if not isinstance(saved_loss_config, Mapping):
         raise ValueError("checkpoint loss_config must be a mapping")

@@ -95,6 +95,8 @@ def pipeline(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "FROZEN_SEQUENCE_MONITOR",
         "PROFILE_BATCHES",
         "ALLOW_LEARNING_RATE_CHANGE",
+        "ISOLATE_STATUS_GRADIENTS",
+        "ALLOW_STATUS_GRADIENT_CHANGE",
     }
     environment = {key: val for key, val in os.environ.items() if key not in ignored}
     environment.update(SYNTHETIC_WORK_ROOT=str(work), EXPERIMENT_ID="existing")
@@ -124,6 +126,25 @@ def calls(work: Path) -> list[list[str]]:
         if path.exists()
         else []
     )
+
+
+@pytest.mark.parametrize("isolated", ["0", "1"])
+def test_status_gradient_options_reach_training(pipeline, isolated: str) -> None:
+    """The shell forwards an explicit ablation policy and restore permission."""
+    _, work, environment = pipeline
+    environment.update(
+        ISOLATE_STATUS_GRADIENTS=isolated, ALLOW_STATUS_GRADIENT_CHANGE="1"
+    )
+    completed = run_script(pipeline, "--dry-run")
+    assert completed.returncode == 0, completed.stderr
+    arguments = calls(work)[0]
+    flag = (
+        "--isolate-status-gradients"
+        if isolated == "1"
+        else "--no-isolate-status-gradients"
+    )
+    assert flag in arguments
+    assert "--allow-status-gradient-change" in arguments
 
 
 def test_performance_options_reach_training(pipeline) -> None:

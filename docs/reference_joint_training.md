@@ -144,6 +144,46 @@ bash scripts/run_joint_training.sh \
 `--lambda-status`、`--lambda-basecall`；`HUBER_DELTA_NT` 对应 `--huber-delta-nt`。
 所有设置进入日志、run summary 和 checkpoint。旧两项 loss 的 run 不会被改写。
 
+### TCN status 梯度隔离对照
+
+`--isolate-status-gradients` 是默认关闭的实验开关。启用后，仅在两个现有
+`status_classifier` 的输入处 detach pooled features：status CE 仍计算并训练这两个
+分类器，但不更新两支 TCN 或共享 encoder。length 和 basecalling 的 loss、权重、
+梯度路径保持原样。forward 数值、pooling、参数名、state dict 和推理解码接口不变。
+该开关要求 TCN heads 且开启 status 监督，不等于冻结全部 encoder 或长度分支。
+
+从旧 checkpoint 切换策略时，还需显式加入 `--allow-status-gradient-change`。
+推荐通过 `--resume-from models/<parent>/heads.epoch_NNNN.pt` 和两个新的 run-id
+创建配对分支，恢复相同模型、optimizer 和随机状态。两组保持相同数据、batch、
+LR、loss 权重和总 epoch，仅 B 组启用隔离；A 组使用
+`--no-isolate-status-gradients`。`--epochs` 是累计总轮数。
+
+普通训练不记录额外策略键，保持历史 checkpoint 兼容；隔离策略进入每轮
+`joint_config`。切换的 epoch、global step、前后策略和时间保存在
+`status_gradient_changes` 中，并写入日志、汇总和 checkpoint。后续 `--resume`
+必须继续传入匹配的隔离开关；没有明确允许时，恢复检查会拒绝切换策略。
+shell 入口对应 `ISOLATE_STATUS_GRADIENTS=1 ALLOW_STATUS_GRADIENT_CHANGE=1`。
+
+也可使用配对启动器，继承源实验已记录的数据、速度表和模型/loss 参数，统一覆盖
+LR、batch 与 epoch。启动器固定源码路径并打印实际 joint 入口，先预检两组，再在
+同一 GPU 上顺序训练，避免交互 shell 函数中的相对路径加载其他版本：
+
+```bash
+src/bonito/.venv/bin/python -B scripts/run_status_gradient_ablation.py \
+  --config configs/local.yaml \
+  --resume-from models/<parent>/heads.epoch_0003.pt \
+  --run-prefix <new-pair-prefix> --gpu-id 0 \
+  --epochs 5 --batch-size 32 --dry-run
+```
+
+移除 `--dry-run` 后创建 `<new-pair-prefix>-A` / `-B`。默认 head/encoder LR 为
+`1e-4 / 1e-6`，可显式覆盖。`--arm B` 可仅启动隔离组。若长度 batch 与源 checkpoint
+不同，必须显式传入 `--allow-batch-size-change`。启动器不自动执行长度测试或绘图。
+
+该对照检验 status 梯度对共享特征的影响。0 nt 长度 loss 仍可推动门控关闭，
+因此隔离不保证长长度偏差改善。用 validation 分长度报告负样本状态误报、
+正样本误判零和原始长度偏差；留出 test 不参与阈值或 checkpoint 搜索。
+
 `INITIALIZE_FROM` 可选；须为匹配 sum/Huber、hidden size、delta、Bonito 配置的冻结
 checkpoint，重新创建 optimizer。必须确认它只使用当前 train split 训练过，不能用
 当前 validation/test read 训练过的模型；旧 checkpoint 不含足以自动证明这一点的

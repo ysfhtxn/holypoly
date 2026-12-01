@@ -16,6 +16,7 @@ Defaults: Huber(delta=10), EPOCHS=5 BATCH_SIZE=32 SEQUENCE_BATCH_SIZE=1
           FROZEN_SEQUENCE_MONITOR=auto|baseline|per-step (auto preserves old resume policy).
           PROFILE_BATCHES=0 (set e.g. 50 for bounded timing after 5 warmup batches).
           STATUS_SUPERVISION=1 LAMBDA_BASECALL=0.1 SEED=20260923
+          ISOLATE_STATUS_GRADIENTS=0 (TCN ablation; 1 trains status classifiers only from CE)
           PREFETCH_BATCHES=2 POD5_READER_CACHE_SIZE=8 (0 disables each optimization)
 Length + weak status + native basecalling losses are enabled by default; location stays off.
 Optional: STATUS_SUPERVISION=0 is for explicit two-loss ablations.
@@ -34,6 +35,7 @@ Resume: RESUME=1 or --resume; requires EXPERIMENT_ID=<existing-run> and no INITI
         Keep original model/loss settings; length batch size and learning rates may change.
         HEAD_LEARNING_RATE / ENCODER_LEARNING_RATE apply after optimizer restore.
         ALLOW_LEARNING_RATE_CHANGE=0 requires matching rates (default: 1).
+        ALLOW_STATUS_GRADIENT_CHANGE=1 explicitly permits a status-gradient policy change.
 Branch: RESUME_FROM=models/<parent>/heads.epoch_0005.pt with a NEW EXPERIMENT_ID.
         Leave RESUME=0; restores optimizer and trains epochs 6..EPOCHS in new directories.
         Copies snapshots/logs only through the selected epoch; dry-run never copies.
@@ -168,6 +170,16 @@ case "${STATUS_SUPERVISION:-1}" in
   0) ARGS+=(--no-supervise-status) ;;
   1) ARGS+=(--supervise-status) ;;
   *) echo "STATUS_SUPERVISION must be 0 or 1" >&2; exit 2 ;;
+esac
+case "${ISOLATE_STATUS_GRADIENTS:-0}" in
+  0) ARGS+=(--no-isolate-status-gradients) ;;
+  1) ARGS+=(--isolate-status-gradients) ;;
+  *) echo "ISOLATE_STATUS_GRADIENTS must be 0 or 1" >&2; exit 2 ;;
+esac
+case "${ALLOW_STATUS_GRADIENT_CHANGE:-0}" in
+  0) ;;
+  1) ARGS+=(--allow-status-gradient-change) ;;
+  *) echo "ALLOW_STATUS_GRADIENT_CHANGE must be 0 or 1" >&2; exit 2 ;;
 esac
 if [[ -n "${LAMBDA_LENGTH:-}" ]]; then ARGS+=(--lambda-length "$LAMBDA_LENGTH"); fi
 if [[ -n "${LAMBDA_STATUS:-}" ]]; then ARGS+=(--lambda-status "$LAMBDA_STATUS"); fi

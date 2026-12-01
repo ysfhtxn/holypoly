@@ -91,6 +91,7 @@ def _validate_resume_metadata(
     recorded_utc: str,
     allow_learning_rate_change: bool = True,
     historical_branch: bool = False,
+    allow_status_gradient_change: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate mixed-batch epoch history without rewriting any completed records."""
     saved_config = payload.get("joint_config")
@@ -99,6 +100,7 @@ def _validate_resume_metadata(
         joint_config,
         allow_batch_size_change=allow_batch_size_change,
         allow_learning_rate_change=allow_learning_rate_change,
+        allow_status_gradient_change=allow_status_gradient_change,
     )
     epoch, step = payload["epoch"], payload["global_step"]
     if target_epochs <= epoch:
@@ -130,6 +132,7 @@ def _validate_resume_metadata(
             saved_config,
             allow_batch_size_change=True,
             allow_learning_rate_change=True,
+            allow_status_gradient_change=True,
         )
     if not (result_dir / "basecalling_validation_baseline.json").is_file():
         raise ValueError("resume requires the original basecalling validation baseline")
@@ -143,6 +146,7 @@ def _validate_resume_metadata(
         saved_config,
         allow_batch_size_change=True,
         allow_learning_rate_change=True,
+        allow_status_gradient_change=True,
     )
     changes = list(payload.get("length_batch_size_changes", []))
     old_size = saved_config["length_batch_size"]
@@ -175,6 +179,26 @@ def _resume_learning_rate_changes(
                 "recorded_utc": recorded_utc,
                 **{f"from_{key}": saved[key] for key in keys},
                 **{f"to_{key}": joint_config[key] for key in keys},
+            }
+        )
+    return changes
+
+
+def _resume_status_gradient_changes(
+    payload: dict[str, Any], joint_config: dict[str, Any], recorded_utc: str
+) -> list[dict[str, Any]]:
+    """Record classifier-only status gradients without rewriting parent history."""
+    changes = list(payload.get("status_gradient_changes", []))
+    old = payload["joint_config"].get("isolate_status_gradients", False)
+    new = joint_config.get("isolate_status_gradients", False)
+    if old != new:
+        changes.append(
+            {
+                "after_epoch": payload["epoch"],
+                "global_step": payload["global_step"],
+                "from_isolated": old,
+                "to_isolated": new,
+                "recorded_utc": recorded_utc,
             }
         )
     return changes
@@ -221,6 +245,23 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--isolate-status-gradients",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "TCN ablation: status CE updates only the two status classifiers; "
+            "length/basecalling gradients keep their original paths (default: off)"
+        ),
+    )
+    parser.add_argument(
+        "--allow-status-gradient-change",
+        action="store_true",
+        help=(
+            "Explicitly allow changing status gradient policy "
+            "when restoring a checkpoint"
+        ),
+    )
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--sequence-batch-size", type=int, default=1)
@@ -367,6 +408,12 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         )
     config = load_config(args.config)
     args.head_type = args.head_type or config.training.head_type
+    if args.isolate_status_gradients and (
+        args.head_type != "tcn" or not args.supervise_status
+    ):
+        raise ValueError(
+            "status gradient isolation requires TCN and status supervision"
+        )
     integral_options = resolve_integral_options(args, config.training)
     gated = integral_options["length_head_type"] == "gated_rate_integral"
     if gated and (args.head_type != "tcn" or args.use_timing_reference):
@@ -591,6 +638,9 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             ),
             location_supervision=False,
         )
+    if args.isolate_status_gradients:
+        # Omission keeps ordinary runs and historical checkpoints compatible.
+        joint_config["isolate_status_gradients"] = True
     if timing_path is not None:
         joint_config.update(
             use_timing_reference=True,
@@ -647,6 +697,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     frozen_monitor = "baseline"
     batch_size_changes: list[dict[str, Any]] = []
     learning_rate_changes: list[dict[str, Any]] = []
+    status_gradient_changes: list[dict[str, Any]] = []
     branch = None
     restore_checkpoint = checkpoint
     restore_log, restore_result = log, result_dir
@@ -679,6 +730,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             allow_learning_rate_change=args.allow_learning_rate_change,
             recorded_utc=summary["started_utc"],
             historical_branch=branch is not None,
+            allow_status_gradient_change=args.allow_status_gradient_change,
         )
         original_summary = json.loads((restore_result / "run_summary.json").read_text())
         if branch is not None:
@@ -691,12 +743,17 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         learning_rate_changes = _resume_learning_rate_changes(
             payload, joint_config, summary["started_utc"]
         )
+        status_gradient_changes = _resume_status_gradient_changes(
+            payload, joint_config, summary["started_utc"]
+        )
         frozen_monitor = payload.get("input_pipeline", {}).get(
             "frozen_sequence_monitor", "per-step"
         )
         del payload
         summary["length_batch_size_changes"] = batch_size_changes
         summary["learning_rate_changes"] = learning_rate_changes
+        if status_gradient_changes:
+            summary["status_gradient_changes"] = status_gradient_changes
         if batch_size_changes:
             print(
                 "Length batch size changes are recorded. One sequence batch per "
@@ -796,6 +853,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     model = JointHolypolyModel(
         load_bonito_v5_model(model_dir, device=str(device)),
         unfreeze_last_layers=args.unfreeze_last_layers,
+        isolate_status_gradients=args.isolate_status_gradients,
         length_head_mode="sum",
         hidden_features=args.hidden_features,
         dropout=0.0,
@@ -852,6 +910,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             joint_config=joint_config,
             allow_batch_size_change=args.allow_batch_size_change,
             allow_learning_rate_change=args.allow_learning_rate_change,
+            allow_status_gradient_change=args.allow_status_gradient_change,
         )
         start_epoch, step = state.epoch, state.global_step
         if (start_epoch, step) != resume_position:
@@ -928,6 +987,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         input_pipeline=summary["input_pipeline"],
         learning_rate_changes=tuple(learning_rate_changes),
         branch_origin=summary.get("branch_origin"),
+        status_gradient_changes=tuple(status_gradient_changes),
     )
     criterion = PolyAuxiliaryLoss(weights)
     for epoch in range(start_epoch + 1, args.epochs + 1):
@@ -987,6 +1047,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                 }
                 if learning_rate_changes:
                     row["learning_rate_changes"] = learning_rate_changes
+                if status_gradient_changes:
+                    row["status_gradient_changes"] = status_gradient_changes
                 if split_name == "train" and profile:
                     row["batch_profile"] = profile
                 stream.write(json.dumps(row) + "\n")

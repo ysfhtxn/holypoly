@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
-from torch import nn
+from torch import Tensor, nn
 
 from holypoly.models.model import HolypolyModel
 
@@ -18,7 +18,12 @@ class JointHolypolyModel(HolypolyModel):
     """
 
     def __init__(
-        self, basecaller: nn.Module, *, unfreeze_last_layers: int = 1, **kwargs: Any
+        self,
+        basecaller: nn.Module,
+        *,
+        unfreeze_last_layers: int = 1,
+        isolate_status_gradients: bool = False,
+        **kwargs: Any,
     ) -> None:
         if any(
             kwargs.get(name, True) is not True
@@ -28,6 +33,16 @@ class JointHolypolyModel(HolypolyModel):
                 "joint mode only unfreezes selected final Transformer blocks"
             )
         super().__init__(basecaller, **kwargs)
+        if type(isolate_status_gradients) is not bool:
+            raise ValueError("isolate_status_gradients must be boolean")
+        if isolate_status_gradients and self.head_config.get("head_type") != "tcn":
+            raise ValueError("status gradient isolation requires TCN heads")
+        self.isolate_status_gradients = isolate_status_gradients
+        if isolate_status_gradients:
+            for head in (self.location_head, self.length_head):
+                head.status_classifier.register_forward_pre_hook(
+                    self._detach_status_features
+                )
         self.basecaller.requires_grad_(False)
         stack = self.basecaller.encoder.transformer_encoder
         layers = list(stack.children())
@@ -40,6 +55,13 @@ class JointHolypolyModel(HolypolyModel):
         if unfreeze_last_layers:
             for layer in layers[-unfreeze_last_layers:]:
                 layer.requires_grad_(True)
+
+    @staticmethod
+    def _detach_status_features(
+        _module: nn.Module, inputs: tuple[Tensor, ...]
+    ) -> tuple[Tensor, ...]:
+        """Stop status CE at pooled features without changing classifier values."""
+        return tuple(value.detach() for value in inputs)
 
     def trainable_parameters(self) -> Iterator[nn.Parameter]:
         """Yield exactly the unfrozen encoder blocks and auxiliary-head parameters."""
