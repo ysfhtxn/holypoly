@@ -36,7 +36,18 @@ bash scripts/plot_cdna_tool_comparison.sh \
 概率不用于清零回归长度。比较以共同 read 为分母，同时报告双方独有 read 数量。
 无真值生物样本只讨论分布和输出覆盖，不报告正式 recall、长度准确率或工具排名。
 
-执行时需要只读扫描一遍 Dorado BAM。约 700k read 的示例预计分钟级 CPU 处理、
+使用 BAM 入口时需要只读扫描一遍 Dorado BAM。约 700k read 的示例预计分钟级 CPU 处理、
 约 1–2 GiB 内存、50–200 MiB 表格与图片；实际取决于 read 数和分布范围。
 不安装依赖：父环境绘图，已有 Bonito 环境只负责读取 BAM 标签。
 源 TSV 记录 SHA256，BAM 检查扫描前后大小和修改时间，避免额外全文件哈希扫描。
+
+已有三工具比较导出的 `dorado_results.tsv` 时，可直接复用其中的逐 read 结果。
+比较队列由此次 Holypoly 预测与所选 Dorado 表的共同 `read_id` 决定。
+
+```bash
+PYTHONPATH=src MPLCONFIGDIR="$HOLYPOLY_WORK_ROOT/cache/cdna-tool-comparison/matplotlib" \
+.venv/bin/python scripts/compare_cdna_tools.py \
+  --holypoly results/cdna_prediction/<holypoly-run>/prediction/predictions.tsv \
+  --dorado-tsv results/tool_comparison/<baseline>/dorado_results.tsv \
+  --output results/tool_comparison/<new-comparison> --sample-name HEK293T
+```

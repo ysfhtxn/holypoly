@@ -1,6 +1,8 @@
 """Synthetic audits for independent cohorts and lossless result organization."""
 
 import csv
+import json
+import sys
 from collections import Counter
 from pathlib import Path
 from runpy import run_path
@@ -8,6 +10,8 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
+
+from holypoly.evaluation.fixed_len import fingerprint
 
 
 @pytest.fixture
@@ -414,3 +418,85 @@ def test_dna_context_removes_proxy_and_keeps_all_histogram_values(tmp_path, work
     assert "PolyAnalysis" not in svg
     assert "proxy" not in svg
     assert "polyT" in svg
+
+
+def test_cdna_context_uses_the_current_positive_pairs(tmp_path, monkeypatch):
+    """Redraw both local curves on the new pairs with the original external sources."""
+    work, data = tmp_path / "work", tmp_path / "raw"
+    local, reference = work / "local", work / "reference"
+    for path in (data, local, reference):
+        path.mkdir(parents=True)
+    prediction = work / "prediction/summary.json"
+    prediction.parent.mkdir()
+    prediction.write_text(json.dumps({"epoch": 6, "selected_primary_bam_reads": 3}))
+    (local / "summary.json").write_text(
+        json.dumps(
+            {
+                "common_reads": 3,
+                "common_positive_reads": 1,
+                "inputs": [fingerprint(prediction)],
+            }
+        )
+    )
+    (local / "common_read_comparison.tsv").write_text(
+        "read_id\tHolypoly_positive_length_nt\tDorado_positive_length_nt\n"
+        "paired\t65.5\t81\nholypoly-only\t100\t\ndorado-only\t\t125\n"
+    )
+    hela = reference / "nano3pseq_hela_fig3d.tsv"
+    hela.write_text(
+        "positive_length_nt\tsource_status\n60\tpositive_length\n\tzero_value\n"
+    )
+    shuyi = reference / "source.xlsx"
+    write_raw_book(shuyi)
+    (reference / "source_audit.json").write_text(
+        json.dumps({"shuyi": {"truncated_policy": "prefix"}})
+    )
+    (reference / "figure_contract_and_qa.json").write_text(
+        json.dumps(
+            {
+                "relocated_inputs": [fingerprint(hela), fingerprint(shuyi)],
+                "image_context_series": [
+                    {"series": "Nano3P-seq / HeLa*", "positive_entries": 1},
+                    {"series": "Shuyi / 293T-R9 (rep1+rep2)", "positive_entries": 3},
+                ],
+            }
+        )
+    )
+    scripts = Path(__file__).resolve().parents[3] / "scripts"
+    script = scripts / "plot_cdna_independent_context.py"
+    monkeypatch.syspath_prepend(str(scripts))
+    monkeypatch.setenv("HOLYPOLY_WORK_ROOT", str(work))
+    monkeypatch.setenv("HOLYPOLY_DATA_ROOT", str(data))
+    output = work / "updated-figure"
+    argv = [
+        str(script),
+        "--config",
+        str(scripts.parent / "configs/default.yaml"),
+        "--paired-comparison",
+        "local",
+        "--reference-comparison",
+        "reference",
+        "--output",
+        output.name,
+    ]
+    monkeypatch.setattr(sys, "argv", [*argv, "--dry-run"])
+    run_path(str(script), run_name="__main__")
+    assert not output.exists()
+    monkeypatch.setattr(sys, "argv", argv)
+    run_path(str(script), run_name="__main__")
+
+    with (output / "local_shared_positive.tsv").open() as stream:
+        assert list(csv.DictReader(stream, delimiter="\t")) == [
+            {
+                "read_id": "paired",
+                "Holypoly_positive_length_nt": "65.5",
+                "Dorado_positive_length_nt": "81.0",
+            }
+        ]
+    stem = "four_methods_local_common_positive_with_hela_shuyi_context"
+    svg = (output / f"{stem}.svg").read_text()
+    assert "Holypoly (epoch 6)" in svg
+    assert "of 3 shared HEK293T reads" in svg
+    assert "original fixed subset" not in svg
+    assert "PolyAnalysis" not in svg
+    assert all((output / f"{stem}.{ext}").stat().st_size > 0 for ext in ("png", "pdf"))

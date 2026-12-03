@@ -141,7 +141,9 @@ polyA-only checkpoint。显式设置 `POLY_TYPES="polyA polyT"` 可以尝试两�
 - `candidate_mapping_failure`：缺 move 标签、边界共享 move block 或候选超过
   模型输入上限；不截断候选、不估算一个替代长度。
 - `unsupported_read`：split、duplex 或 hard-clipped read，当前不支持。
-- `input_failure` / `prediction_failure`：信号缺失/不匹配或非有限输出。
+- `input_failure`：信号缺失或不匹配。门控积分头缺少该 read 的 `s_local` 时，
+  记录 `failure_reason=s_local_unavailable`，具体原因见 `reference_status`。
+- `prediction_failure`：模型输出非有限值。
 
 长度使用 `predicted_length_nt` 原始回归值，不受当前 status 分数清零。
 `model_status` 和对应概率单独保留，分数尚未校准。候选完整性统一标记 unknown。

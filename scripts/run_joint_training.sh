@@ -35,6 +35,7 @@ Resume: RESUME=1 or --resume; requires EXPERIMENT_ID=<existing-run> and no INITI
         Keep original model/loss settings; length batch size and learning rates may change.
         HEAD_LEARNING_RATE / ENCODER_LEARNING_RATE apply after optimizer restore.
         ALLOW_LEARNING_RATE_CHANGE=0 requires matching rates (default: 1).
+        ALLOW_SEQUENCE_BATCH_SIZE_CHANGE=1 permits changing SEQUENCE_BATCH_SIZE.
         ALLOW_STATUS_GRADIENT_CHANGE=1 explicitly permits a status-gradient policy change.
 Branch: RESUME_FROM=models/<parent>/heads.epoch_0005.pt with a NEW EXPERIMENT_ID.
         Leave RESUME=0; restores optimizer and trains epochs 6..EPOCHS in new directories.
@@ -204,6 +205,11 @@ case "${ALLOW_LEARNING_RATE_CHANGE:-1}" in
   1) ARGS+=(--allow-learning-rate-change) ;;
   0) ARGS+=(--no-allow-learning-rate-change) ;;
   *) echo "ALLOW_LEARNING_RATE_CHANGE must be 0 or 1" >&2; exit 2 ;;
+esac
+case "${ALLOW_SEQUENCE_BATCH_SIZE_CHANGE:-0}" in
+  0) ;;
+  1) ARGS+=(--allow-sequence-batch-size-change) ;;
+  *) echo "ALLOW_SEQUENCE_BATCH_SIZE_CHANGE must be 0 or 1" >&2; exit 2 ;;
 esac
 "$BONITO_PYTHON" -m holypoly.training.joint_command "${ARGS[@]}" --dry-run
 if [[ "$DRY_RUN" == true ]]; then exit 0; fi

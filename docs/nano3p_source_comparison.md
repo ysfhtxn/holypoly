@@ -72,6 +72,23 @@ read 和 Nano3P-seq HeLa 背景，增加 Shuyi `raw` 工作表的
 图和报告明确注明独立数据集、来源、截断限制及未知工具版本；保留全部正长度
 统计和完整范围 ECDF，放大视图不重新计算统计。原有分组和四方法统计逐项回归核对。
 
+## 用新一轮 HEK293T 预测更新分布图
+
+将本轮 Holypoly–Dorado 比较目录和原独立来源比较目录传给绘图脚本。两条本地曲线使用本轮
+配对表中双方均给出正长度的 read。Nano3P-seq 和 Shuyi 使用原图记录的来源指纹及 Shuyi
+截断处理策略。输出保留 5 nt 分箱的 0–300 nt 直方图、全范围 ECDF 和配对数据。
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/plot_cdna_independent_context.py \
+  --config configs/local.yaml \
+  --paired-comparison results/tool_comparison/local/hek293t/<holypoly-dorado-run> \
+  --reference-comparison results/tool_comparison/comparisons/<reference-run> \
+  --output "results/tool_comparison/comparisons/hek293t-$(date +%Y%m%d-%H%M%S)-$$"
+```
+
+`--dry-run` 可预检来源指纹、本地 read 数量和输出位置。实际绘图使用 CPU，并在新目录
+生成 PNG、PDF、SVG、`local_shared_positive.tsv` 和统计表。
+
 ## 移除 PolyAnalysis 并增加 tailfindr DNA
 
 在已归类的目录上使用新的运行名称，并额外传入：

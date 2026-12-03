@@ -210,12 +210,19 @@ def candidate_rows(
                             raise ValueError(
                                 "candidate_exceeds_model_chunk; not_clipped"
                             )
-                        row.update(status="pending", failure_reason="")
                     except ValueError as error:
                         row.update(
                             status="candidate_mapping_failure",
                             failure_reason=str(error),
                         )
+                    else:
+                        if local_speed and not row["reference_available"]:
+                            row.update(
+                                status="input_failure",
+                                failure_reason="s_local_unavailable",
+                            )
+                        else:
+                            row.update(status="pending", failure_reason="")
             if args.max_reads and len(rows) >= args.max_reads:
                 break
     if not rows:

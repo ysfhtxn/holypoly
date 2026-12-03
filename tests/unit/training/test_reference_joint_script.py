@@ -95,6 +95,7 @@ def pipeline(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "FROZEN_SEQUENCE_MONITOR",
         "PROFILE_BATCHES",
         "ALLOW_LEARNING_RATE_CHANGE",
+        "ALLOW_SEQUENCE_BATCH_SIZE_CHANGE",
         "ISOLATE_STATUS_GRADIENTS",
         "ALLOW_STATUS_GRADIENT_CHANGE",
     }
@@ -196,13 +197,30 @@ def test_learning_rate_change_defaults_to_allowed(pipeline, setting) -> None:
         assert arguments[arguments.index("--encoder-learning-rate") + 1] == "0.000003"
 
 
-def test_historical_branch_option_reaches_preflight(pipeline) -> None:
+@pytest.mark.parametrize("allow_sequence_change", ["0", "1", "invalid"])
+def test_historical_branch_option_reaches_preflight(
+    pipeline, allow_sequence_change: str
+) -> None:
     _, work, environment = pipeline
-    environment.update(RESUME="0", RESUME_FROM="models/parent/heads.epoch_0005.pt")
+    environment.update(
+        RESUME="0",
+        RESUME_FROM="models/parent/heads.epoch_0005.pt",
+        SEQUENCE_BATCH_SIZE="8",
+        ALLOW_SEQUENCE_BATCH_SIZE_CHANGE=allow_sequence_change,
+    )
     completed = run_script(pipeline, "--dry-run")
+    if allow_sequence_change == "invalid":
+        assert completed.returncode == 2
+        assert "ALLOW_SEQUENCE_BATCH_SIZE_CHANGE must be 0 or 1" in completed.stderr
+        assert not calls(work)
+        return
     assert completed.returncode == 0, completed.stderr
     arguments = calls(work)[0]
     assert arguments[arguments.index("--resume-from") + 1] == environment["RESUME_FROM"]
+    assert arguments[arguments.index("--sequence-batch-size") + 1] == "8"
+    assert ("--allow-sequence-batch-size-change" in arguments) == (
+        allow_sequence_change == "1"
+    )
     assert "--resume" not in arguments
 
 

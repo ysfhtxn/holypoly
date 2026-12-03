@@ -72,6 +72,17 @@ def test_only_length_batch_change_is_allowed(
         validate_joint_config(None, requested, allow_batch_size_change=True)
 
 
+@pytest.mark.parametrize("size", [0, -2, 2.5, False, None])
+def test_sequence_batch_override_requires_positive_integer(size: Any) -> None:
+    saved = _config()
+    with pytest.raises(ValueError, match=": sequence_batch_size$"):
+        validate_joint_config(
+            saved,
+            {**saved, "sequence_batch_size": size},
+            allow_sequence_batch_size_change=True,
+        )
+
+
 @pytest.mark.parametrize(
     "updates",
     [
@@ -164,23 +175,25 @@ def test_mixed_batch_history_supports_repeated_and_interrupted_resumes(
     ]
     assert log.read_bytes() == before
     assert "length_batch_size_changes" not in payload
+    requested = {**_config(64), "sequence_batch_size": 8}
     with log.open("a") as stream:
         for split in ("train", "validation"):
-            stream.write(json.dumps(_history_row(2, split, _config(64))) + "\n")
+            stream.write(json.dumps(_history_row(2, split, requested)) + "\n")
     payload.update(
         epoch=2,
         global_step=6,
-        joint_config=_config(64),
+        joint_config=requested,
         length_batch_size_changes=changes,
     )
-    # Summary still says batch=8, as when interrupted after a saved resumed epoch.
+    # The summary still carries both original sizes after an interrupted resume.
+    arguments["joint_config"] = requested
     assert (
         joint_command._validate_resume_metadata(
             payload, **arguments, allow_batch_size_change=False
         )
         == changes
     )
-    arguments["joint_config"] = _config(16)
+    arguments["joint_config"] = {**requested, "length_batch_size": 16}
     again = joint_command._validate_resume_metadata(
         payload, **arguments, allow_batch_size_change=True
     )
@@ -353,7 +366,7 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
         encoder_learning_rate=1e-5,
         weight_decay=0,
     )
-    requested = {**_config(64), **rate_updates}
+    requested = {**_config(64), "sequence_batch_size": 8, **rate_updates}
     restore_args = dict(
         model=restored_model,
         optimizer=restored_optimizer,
@@ -363,13 +376,26 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
     )
     with pytest.raises(ValueError, match="length_batch_size"):
         load_checkpoint(path, **restore_args)
+    with pytest.raises(ValueError, match=": sequence_batch_size$"):
+        load_checkpoint(
+            path,
+            **restore_args,
+            allow_batch_size_change=True,
+            allow_learning_rate_change=True,
+        )
     if rate_updates:
         with pytest.raises(ValueError, match="learning_rate"):
-            load_checkpoint(path, **restore_args, allow_batch_size_change=True)
+            load_checkpoint(
+                path,
+                **restore_args,
+                allow_batch_size_change=True,
+                allow_sequence_batch_size_change=True,
+            )
     restored = load_checkpoint(
         path,
         **restore_args,
         allow_batch_size_change=True,
+        allow_sequence_batch_size_change=True,
         allow_learning_rate_change=True,
     )
     assert (restored.epoch, restored.global_step) == (1, 3)
@@ -378,6 +404,7 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
             path,
             **{**restore_args, "loss_weights": replace(weights, lambda_status=2)},
             allow_batch_size_change=True,
+            allow_sequence_batch_size_change=True,
             allow_learning_rate_change=True,
         )
     with pytest.raises(ValueError, match="data order seed differs"):
@@ -386,6 +413,7 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
             **restore_args,
             data_order_seed=123,
             allow_batch_size_change=True,
+            allow_sequence_batch_size_change=True,
             allow_learning_rate_change=True,
         )
     for key, value in model.state_dict().items():
@@ -400,12 +428,14 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
                 value, restored_optimizer.state_dict()["state"][key][name]
             )
     changes = ({"after_epoch": 1, "from_batch_size": 8, "to_batch_size": 64},)
-    rate_changes = tuple(
-        joint_command._resume_learning_rate_changes(
-            {"epoch": 1, "global_step": 3, "joint_config": _config()},
-            requested,
-            "synthetic",
+    original = {"epoch": 1, "global_step": 3, "joint_config": _config()}
+    sequence_changes = tuple(
+        joint_command._resume_batch_size_changes(
+            original, requested, "synthetic", key="sequence_batch_size"
         )
+    )
+    rate_changes = tuple(
+        joint_command._resume_learning_rate_changes(original, requested, "synthetic")
     )
     save_checkpoint(
         path,
@@ -417,6 +447,7 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
             context,
             joint_config=requested,
             length_batch_size_changes=changes,
+            sequence_batch_size_changes=sequence_changes,
             learning_rate_changes=rate_changes,
             branch_origin={"checkpoint": "synthetic-parent", "epoch": 1},
             input_pipeline={"prefetch_batches": 2, "pod5_reader_cache_size": 8},
@@ -426,6 +457,8 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
     payload = torch.load(path, map_location="cpu", weights_only=False)
     assert payload["joint_config"]["length_batch_size"] == 64
     assert payload["length_batch_size_changes"] == list(changes)
+    assert payload["joint_config"]["sequence_batch_size"] == 8
+    assert payload["sequence_batch_size_changes"] == list(sequence_changes)
     assert payload.get("learning_rate_changes", []) == list(rate_changes)
     assert payload["branch_origin"] == {"checkpoint": "synthetic-parent", "epoch": 1}
     assert payload["input_pipeline"] == {
@@ -434,6 +467,9 @@ def test_checkpoint_restores_optimizer_and_records_batch_change(
     }
     assert epoch_checkpoint_path(path, 1).read_bytes() == previous
     assert load_checkpoint(path, **restore_args).epoch == 2
+    assert joint_command._resume_batch_size_changes(
+        payload, requested, "synthetic", key="sequence_batch_size"
+    ) == list(sequence_changes)
 
 
 def test_resume_dry_run_checks_checkpoint_without_signals_or_gpu(
@@ -524,26 +560,44 @@ def test_resume_dry_run_checks_checkpoint_without_signals_or_gpu(
     assert after == before
     archive = checkpoint.with_name("heads.epoch_0001.pt")
     archive.write_bytes(checkpoint.read_bytes())
-    branch_args = joint_command.build_parser().parse_args(
-        [
-            *arguments,
-            "--run-id",
-            "synthetic-branch",
-            "--resume-from",
-            str(archive),
-            "--head-learning-rate",
-            "0.0003",
-            "--encoder-learning-rate",
-            "0.000003",
-        ]
-    )
+    branch_arguments = [
+        *arguments,
+        "--run-id",
+        "synthetic-branch",
+        "--resume-from",
+        str(archive),
+        "--head-learning-rate",
+        "0.0003",
+        "--encoder-learning-rate",
+        "0.000003",
+        "--batch-size",
+        "32",
+        "--sequence-batch-size",
+        "8",
+    ]
     before_branch = {
         path: path.read_bytes() for path in work.rglob("*") if path.is_file()
     }
+    with pytest.raises(ValueError, match=": sequence_batch_size$"):
+        joint_command.run(joint_command.build_parser().parse_args(branch_arguments))
+    branch_args = joint_command.build_parser().parse_args(
+        [*branch_arguments, "--allow-sequence-batch-size-change"]
+    )
     branched = joint_command.run(branch_args)
     assert branched["branch_origin"]["epoch"] == 1
     assert branched["branch_origin"]["parent_run_id"] == "synthetic-resume"
     assert branched["learning_rate_changes"][0]["to_head_learning_rate"] == 3e-4
+    assert branched["joint_config"]["sequence_batch_size"] == 8
+    assert branched["length_batch_size_changes"][0]["to_batch_size"] == 32
+    assert branched["sequence_batch_size_changes"] == [
+        {
+            "after_epoch": 1,
+            "global_step": 3,
+            "recorded_utc": branched["started_utc"],
+            "from_batch_size": 1,
+            "to_batch_size": 8,
+        }
+    ]
     assert {
         path: path.read_bytes() for path in work.rglob("*") if path.is_file()
     } == before_branch

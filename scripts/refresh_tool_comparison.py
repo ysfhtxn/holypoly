@@ -32,6 +32,9 @@ from holypoly.evaluation.xlsx_csv import (  # noqa: E402
     _shared_strings,
 )
 
+NANO3P_HELA = "Nano3P-seq / HeLa*"
+SHUYI_293T = "Shuyi / 293T-R9 (rep1+rep2)"
+
 
 def value_status(text: str) -> tuple[str, float | None]:
     """Classify native nt values without imputing missing/failure values as zero."""
@@ -678,47 +681,61 @@ def read_image_cohorts(local: Path) -> tuple[dict[str, list[float]], int]:
     summary = json.loads((local / "summary.json").read_text())
     if any(len(v) != summary["common_positive_reads"] for v in series.values()):
         raise ValueError("local shared-positive cohort changed")
-    series["Nano3P-seq / HeLa*"] = []
-    zeros = 0
-    with (local / "nano3pseq_hela_fig3d.tsv").open() as stream:
-        for row in csv.DictReader(stream, delimiter="\t"):
-            if row["positive_length_nt"]:
-                series["Nano3P-seq / HeLa*"].append(float(row["positive_length_nt"]))
-            zeros += row["source_status"] == "zero_value"
+    series[NANO3P_HELA], zeros = read_hela_lengths(local / "nano3pseq_hela_fig3d.tsv")
     return series, zeros
 
 
+def read_hela_lengths(path: Path) -> tuple[list[float], int]:
+    """Read positive Nano3P-seq Fig. 3d lengths and count its native zeros."""
+    values = []
+    zeros = 0
+    with path.open(newline="") as stream:
+        for row in csv.DictReader(stream, delimiter="\t"):
+            if row["positive_length_nt"]:
+                values.append(float(row["positive_length_nt"]))
+            zeros += row["source_status"] == "zero_value"
+    return values, zeros
+
+
 def render_shuyi_context(
-    series: dict, output: Path, zeros: int, shuyi_audit: dict
+    series: dict,
+    output: Path,
+    zeros: int,
+    shuyi_audit: dict,
+    *,
+    local_cohort_note: str | None = None,
+    holypoly_label: str = "Holypoly",
 ) -> list[dict]:
     """Plot full-subset histogram percentages and exact full-range empirical CDFs."""
     styles = {
         "Holypoly": ("#4477AA", "-"),
         "Dorado": ("#CC9933", "-"),
         "PolyAnalysis": ("#8866AA", "-"),
-        "Nano3P-seq / HeLa*": ("#228877", "-"),
-        "Shuyi / 293T-R9 (rep1+rep2)": ("#BB6677", "-"),
+        NANO3P_HELA: ("#228877", "-"),
+        SHUYI_293T: ("#BB6677", "-"),
         "tailfindr DNA / polyA (rep1+rep2)": ("#882255", "-"),
         "tailfindr DNA / polyT (rep1+rep2)": ("#882255", "--"),
     }
     has_dna = any(name.startswith("tailfindr DNA") for name in series)
+    compact_legend = local_cohort_note is not None and len(series) == 4
     figure, axes = plt.subplots(1, 2, figsize=(16, 9))
-    figure.subplots_adjust(left=0.065, right=0.98, top=0.64, bottom=0.32, wspace=0.25)
+    figure.subplots_adjust(
+        left=0.065,
+        right=0.98,
+        top=0.74 if compact_legend else 0.64,
+        bottom=0.32,
+        wspace=0.25,
+    )
     figure.suptitle(
-        "Length distributions: local cDNA + independent RNA/DNA sources"
-        if has_dna
-        else "Length distributions: local cDNA + independent sources",
+        "Local cDNA and independent tail length distributions",
         fontsize=15,
         y=0.97,
     )
     figure.text(
         0.5,
         0.925,
-        "Local HEK293T cDNA | published Nano3P-seq HeLa | Shuyi 293T/R9 | "
-        "tailfindr DNA LSK108/109: different datasets"
-        if has_dna
-        else "Local HEK293T cDNA | published Nano3P-seq HeLa | Shuyi 293T/R9: "
-        "different datasets",
+        "HEK293T cDNA | Nano3P-seq HeLa | Shuyi 293T/R9"
+        + (" | tailfindr DNA LSK108/109" if has_dna else ""),
         ha="center",
         fontsize=11,
     )
@@ -763,9 +780,10 @@ def render_shuyi_context(
             }
         )
         handles.append(Line2D([], [], color=color, lw=1.8, ls=linestyle))
+        label = holypoly_label if name == "Holypoly" else name
         labels.append(
-            f"{name}\nn+={len(array):,}; >300 nt: {outside:,}\n"
-            f"Mean={mean:.2f}; Median={median:.2f}"
+            f"{label}\nn+={len(array):,} | {outside:,} above 300 nt\n"
+            f"Mean={mean:.2f} | Median={median:.2f}"
         )
         hist_rows.extend(
             {
@@ -782,7 +800,7 @@ def render_shuyi_context(
         labels,
         loc="upper center",
         bbox_to_anchor=(0.51, 0.875),
-        ncol=3,
+        ncol=4 if compact_legend else 3,
         fontsize=9,
         columnspacing=3,
     )
@@ -790,7 +808,7 @@ def render_shuyi_context(
         xlim=(0, 300),
         xlabel="Reported length (nt)",
         ylabel="All positive entries per bin (%)",
-        title="a  Length distribution (5-nt bins; focus window)",
+        title="a  Length distribution (5 nt bins, 0–300 nt)",
     )
     axes[0].legend(
         handles=[
@@ -804,25 +822,29 @@ def render_shuyi_context(
     axes[1].set(
         xlim=(0, None),
         ylim=(0, 1.02),
-        xlabel="Reported length (nt; symlog scale)",
+        xlabel="Reported length (nt, symlog scale)",
         ylabel="Cumulative fraction of positive entries",
         title="b  Full-range empirical CDF",
     )
+    shuyi_note = (
+        "Excel truncation leaves "
+        if shuyi_audit.get("truncated_cells")
+        else "The Shuyi source contains "
+    )
     notes = [
-        f"Local tools: the same {len(series['Holypoly']):,} HEK293T IDs "
-        "from the original fixed subset. Independent sources are not read-matched.",
-        "Nano3P-seq: published source workbook, Fig3d Species=Human; "
-        "*HeLa designation inherited from the original comparison. "
-        f"Native zeros: {zeros:,}.",
-        "Shuyi: provided 293T/R9 poly(A)caller data, raw worksheet, "
-        "polyA_length_293T_total_rep1 / rep2; both replicate lists combined.",
-        "Shuyi source has Excel-truncated lists: "
-        f"{shuyi_audit['available_length_entries']:,} available entries / "
-        f"{shuyi_audit['reported_length_count']:,} reported; "
-        "n+ is list entries, not verified unique reads.",
-        "Different datasets; descriptive context only, no accuracy/recall ranking. "
-        "Missing values are not imputed as zero; replicate summaries are provided.",
-        "Mean/median and ECDF retain every positive value, including values "
+        local_cohort_note
+        or (
+            f"The local curves use the same {len(series['Holypoly']):,} HEK293T "
+            "read IDs from the original fixed subset."
+        ),
+        "Nano3P-seq uses the Fig. 3d Human rows. The HeLa label follows the original "
+        f"comparison. The source contains {zeros:,} native zeros.",
+        "Shuyi 293T/R9 pools poly(A)caller length lists from replicates 1 and 2.",
+        shuyi_note + f"{shuyi_audit['available_length_entries']:,} available entries / "
+        f"{shuyi_audit['reported_length_count']:,} reported. "
+        "The sample count refers to positive list entries.",
+        "The external datasets provide descriptive context for the local comparison.",
+        "Summary statistics and the ECDF use all positive lengths, including values "
         "outside the histogram focus window.",
     ]
     if has_dna:
@@ -1092,7 +1114,7 @@ def main() -> None:
     series, zeros = read_image_cohorts(local)
     if args.exclude_polyanalysis:
         del series["PolyAnalysis"]
-    series["Shuyi / 293T-R9 (rep1+rep2)"] = [
+    series[SHUYI_293T] = [
         value for group in shuyi_groups.values() for value in group["values"]
     ]
     for poly_type in sorted({group["poly_type"] for group in dna_groups.values()}):

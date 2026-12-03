@@ -21,6 +21,7 @@ from holypoly.inference.predict import (
     run,
     summarize,
 )
+from holypoly.inference.timing_reference import missing_timing_reference
 from holypoly.models.model import HolypolyModel
 from tests.isolated.helpers import tiny_v5_basecaller
 
@@ -115,6 +116,52 @@ def test_whole_read_timing_uses_the_full_basecall_in_both_directions(
         assert row["reference_samples_per_base"] == 6
     assert rows[2]["reference_available"] == 1 and rows[2]["status"] == "no_candidate"
     assert rows[3]["reference_status"] == "missing_move_tags"
+
+
+def test_gated_inference_keeps_missing_local_speed_as_read_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Predict the timed candidate and retain the untimed candidate with coordinates."""
+    path = tmp_path / "synthetic.bam"
+    _bam(path)
+
+    def timing(record: pysam.AlignedSegment) -> tuple[dict[str, Any], list[Any]]:
+        reference = missing_timing_reference("insufficient_valid_windows")
+        if record.query_name == "forward":
+            reference.update(
+                reference_available=1,
+                reference_status="ok",
+                reference_samples_per_base=6.0,
+            )
+        return reference, []
+
+    monkeypatch.setattr(
+        "holypoly.inference.predict.timing_reference_from_record", timing
+    )
+    rows = candidate_rows(path, _args(), local_speed=True)
+    rows[0]["pod5_path"] = "synthetic.pod5"
+    model = HolypolyModel(
+        tiny_v5_basecaller(),
+        head_type="tcn",
+        length_head_mode="sum",
+        length_head_type="gated_rate_integral",
+    )
+
+    def reader(path: Path, read_id: str) -> torch.Tensor:
+        assert read_id == "forward"
+        return torch.ones(192)
+
+    predict_candidates(
+        model, rows, reader, device=torch.device("cpu"), chunk_size_samples=120
+    )
+    assert rows[0]["status"] == "candidate_predicted"
+    assert rows[0]["predicted_length_nt"] > 0
+    assert rows[1]["status"] == "input_failure"
+    assert rows[1]["failure_reason"] == "s_local_unavailable"
+    assert rows[1]["reference_status"] == "insufficient_valid_windows"
+    assert (rows[1]["start_sample"], rows[1]["end_sample"]) == (120, 192)
+    assert rows[1]["predicted_length_nt"] == ""
+    assert rows[3]["status"] == "candidate_mapping_failure"
 
 
 def test_inference_preserves_raw_lengths_masks_and_model_parameters(

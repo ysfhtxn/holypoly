@@ -239,8 +239,7 @@ length status 分支，不等同于共享状态解码，不应混作联合状态
 
 脚本支持续训并在结束后自动完成最佳模型的长度测试和绘图。设置 `RESUME=1`
 或追加 `--resume`，同时必须显式指定原 `EXPERIMENT_ID`。`EPOCHS` 是目标总轮数，
-必须大于最后保存的 epoch；除长度 batch size、head/encoder 学习率和读取优化参数外，
-保持原训练设置：
+必须大于最后保存的 epoch。恢复使用原模型、数据和 loss 配置。
 
 ```bash
 RESUME=1 EXPERIMENT_ID=<existing-joint-run> \
@@ -320,15 +319,20 @@ bash scripts/run_joint_training.sh \
 ```
 
 默认允许改变 `--batch-size`、`--head-learning-rate` 和
-`--encoder-learning-rate`，不能改变 `--sequence-batch-size`、loss、解冻层数、
-随机种子或输入数据。
-可用 `--no-allow-batch-size-change` 要求 batch size 也严格匹配。
+`--encoder-learning-rate`。可用 `--no-allow-batch-size-change` 要求长度 batch
+size 严格匹配。
 保留 `--allow-batch-size-change` 作为兼容写法，无需显式添加；新训练不受此设置影响。
 保留已有 optimizer 动量及 global step，不自动缩放学习率。
 旧 epoch 快照和历史日志保持原样，新 epoch 的 `joint_config` 记录实际 batch size；
 checkpoint 与运行汇总中的 `length_batch_size_changes` 记录变更发生的 epoch、
 global step、原值、新值和时间。
 最佳 checkpoint 的配置以其所属 epoch 为准，可能仍是变更前的旧 epoch。
+
+改变 `--sequence-batch-size` 时追加 `--allow-sequence-batch-size-change`。
+脚本使用 `SEQUENCE_BATCH_SIZE` 和 `ALLOW_SEQUENCE_BATCH_SIZE_CHANGE=1`。
+普通续训和从历史轮次创建分支都支持该选项。变更记录在新轮次日志、运行汇总和
+checkpoint 的 `sequence_batch_size_changes` 中。每次长度更新配一批 head 序列，
+该批的序列 loss 按样本数取均值，样本逐条执行 forward 和 backward。
 
 调整学习率直接在原续训命令中设置新值，例如：
 

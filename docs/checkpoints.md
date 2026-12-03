@@ -52,7 +52,8 @@ delta 仅在 Huber 模式比较；旧 checkpoint 缺失新字段时按原 log lo
 
 常规 joint checkpoint 额外记录 `joint_config`（两份 manifest 及参考哈希、encoder
 解冻层数、学习率、CRF 权重等）。恢复必须使用对应的 joint 入口；默认允许改变长度
-batch size 和 head/encoder 学习率，其他设置须一致。学习率在恢复 optimizer 后应用，
+batch size 和 head/encoder 学习率。序列 batch size 可通过
+`--allow-sequence-batch-size-change` 显式调整。学习率在恢复 optimizer 后应用，
 保留动量，变更记录在 `learning_rate_changes`；可显式关闭变更许可。
 旧冻结入口会拒绝 joint checkpoint。评估可沿用现有 `training.evaluate`。
 见[联合训练说明](reference_joint_training.md)。

@@ -57,6 +57,7 @@ class CheckpointContext:
     branch_origin: Mapping[str, Any] | None = None
     status_gradient_changes: tuple[Mapping[str, Any], ...] = ()
     zero_nt_length_weight_changes: tuple[Mapping[str, Any], ...] = ()
+    sequence_batch_size_changes: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -281,6 +282,10 @@ def save_checkpoint(
         payload["joint_config"] = dict(context.joint_config)
     if context.length_batch_size_changes:
         payload["length_batch_size_changes"] = list(context.length_batch_size_changes)
+    if context.sequence_batch_size_changes:
+        payload["sequence_batch_size_changes"] = list(
+            context.sequence_batch_size_changes
+        )
     if context.learning_rate_changes:
         payload["learning_rate_changes"] = list(context.learning_rate_changes)
     if context.status_gradient_changes:
@@ -305,6 +310,7 @@ def validate_joint_config(
     requested: Mapping[str, Any] | None,
     *,
     allow_batch_size_change: bool = False,
+    allow_sequence_batch_size_change: bool = False,
     allow_learning_rate_change: bool = False,
     allow_status_gradient_change: bool = False,
     allow_zero_nt_length_weight_change: bool = False,
@@ -313,6 +319,7 @@ def validate_joint_config(
     expected = dict(requested) if requested is not None else None
     if saved == expected:
         return
+    differing = ""
     if isinstance(saved, Mapping) and expected is not None:
         mutable_keys = set()
         if allow_zero_nt_length_weight_change:
@@ -333,10 +340,13 @@ def validate_joint_config(
             for config in (saved, expected)
         ):
             mutable_keys.add("isolate_status_gradients")
-        if allow_batch_size_change:
-            sizes = (saved.get("length_batch_size"), expected.get("length_batch_size"))
-            if all(type(size) is int and size > 0 for size in sizes):
-                mutable_keys.add("length_batch_size")
+        for key, allow_change in (
+            ("length_batch_size", allow_batch_size_change),
+            ("sequence_batch_size", allow_sequence_batch_size_change),
+        ):
+            sizes = (saved.get(key), expected.get(key))
+            if allow_change and all(type(size) is int and size > 0 for size in sizes):
+                mutable_keys.add(key)
         if allow_learning_rate_change:
             for key in ("head_learning_rate", "encoder_learning_rate"):
                 rates = (saved.get(key), expected.get(key))
@@ -348,17 +358,14 @@ def validate_joint_config(
                     for rate in rates
                 ):
                     mutable_keys.add(key)
-        if {key: value for key, value in saved.items() if key not in mutable_keys} == {
-            key: value for key, value in expected.items() if key not in mutable_keys
-        }:
-            return
-    differing = ""
-    if isinstance(saved, Mapping) and expected is not None:
         keys = sorted(
             key
             for key in saved.keys() | expected.keys()
-            if key not in saved or key not in expected or saved[key] != expected[key]
+            if key not in mutable_keys
+            and (key not in saved or key not in expected or saved[key] != expected[key])
         )
+        if not keys:
+            return
         differing = ": " + ", ".join(keys)
     raise ValueError(
         "joint training configuration differs from the checkpoint" + differing
@@ -375,6 +382,7 @@ def load_checkpoint(
     loss_weights: PolyLossWeights | None = None,
     joint_config: Mapping[str, Any] | None = None,
     allow_batch_size_change: bool = False,
+    allow_sequence_batch_size_change: bool = False,
     allow_learning_rate_change: bool = False,
     allow_status_gradient_change: bool = False,
     allow_zero_nt_length_weight_change: bool = False,
@@ -388,6 +396,7 @@ def load_checkpoint(
         payload.get("joint_config"),
         joint_config,
         allow_batch_size_change=allow_batch_size_change,
+        allow_sequence_batch_size_change=allow_sequence_batch_size_change,
         allow_learning_rate_change=allow_learning_rate_change,
         allow_status_gradient_change=allow_status_gradient_change,
         allow_zero_nt_length_weight_change=allow_zero_nt_length_weight_change,

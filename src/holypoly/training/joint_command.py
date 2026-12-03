@@ -89,6 +89,7 @@ def _validate_resume_metadata(
     target_epochs: int,
     allow_batch_size_change: bool,
     recorded_utc: str,
+    allow_sequence_batch_size_change: bool = False,
     allow_learning_rate_change: bool = True,
     historical_branch: bool = False,
     allow_status_gradient_change: bool = False,
@@ -100,6 +101,7 @@ def _validate_resume_metadata(
         saved_config,
         joint_config,
         allow_batch_size_change=allow_batch_size_change,
+        allow_sequence_batch_size_change=allow_sequence_batch_size_change,
         allow_learning_rate_change=allow_learning_rate_change,
         allow_status_gradient_change=allow_status_gradient_change,
         allow_zero_nt_length_weight_change=allow_zero_nt_length_weight_change,
@@ -133,6 +135,7 @@ def _validate_resume_metadata(
             train_config,
             saved_config,
             allow_batch_size_change=True,
+            allow_sequence_batch_size_change=True,
             allow_learning_rate_change=True,
             allow_status_gradient_change=True,
             allow_zero_nt_length_weight_change=True,
@@ -148,18 +151,32 @@ def _validate_resume_metadata(
         original_summary.get("joint_config"),
         saved_config,
         allow_batch_size_change=True,
+        allow_sequence_batch_size_change=True,
         allow_learning_rate_change=True,
         allow_status_gradient_change=True,
         allow_zero_nt_length_weight_change=True,
     )
-    changes = list(payload.get("length_batch_size_changes", []))
-    old_size = saved_config["length_batch_size"]
-    new_size = joint_config["length_batch_size"]
+    return _resume_batch_size_changes(
+        payload, joint_config, recorded_utc, key="length_batch_size"
+    )
+
+
+def _resume_batch_size_changes(
+    payload: dict[str, Any],
+    joint_config: dict[str, Any],
+    recorded_utc: str,
+    *,
+    key: str,
+) -> list[dict[str, Any]]:
+    """Carry forward batch size history and record a new change on restore."""
+    changes = list(payload.get(f"{key}_changes", []))
+    old_size = payload["joint_config"][key]
+    new_size = joint_config[key]
     if old_size != new_size:
         changes.append(
             {
-                "after_epoch": epoch,
-                "global_step": step,
+                "after_epoch": payload["epoch"],
+                "global_step": payload["global_step"],
                 "from_batch_size": old_size,
                 "to_batch_size": new_size,
                 "recorded_utc": recorded_utc,
@@ -247,6 +264,11 @@ def build_parser() -> argparse.ArgumentParser:
             "Allow length --batch-size changes on resume (default); "
             "use --no-allow-batch-size-change for strict matching"
         ),
+    )
+    parser.add_argument(
+        "--allow-sequence-batch-size-change",
+        action="store_true",
+        help="Allow changing --sequence-batch-size when restoring a checkpoint",
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
@@ -715,7 +737,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         }
     resume_position = None
     frozen_monitor = "baseline"
-    batch_size_changes: list[dict[str, Any]] = []
+    length_batch_size_changes: list[dict[str, Any]] = []
+    sequence_batch_size_changes: list[dict[str, Any]] = []
     learning_rate_changes: list[dict[str, Any]] = []
     status_gradient_changes: list[dict[str, Any]] = []
     zero_nt_length_weight_changes: list[dict[str, Any]] = []
@@ -741,13 +764,14 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         )
         if branch is not None and payload["epoch"] != branch.epoch:
             raise ValueError("resume-from filename and checkpoint epoch differ")
-        batch_size_changes = _validate_resume_metadata(
+        length_batch_size_changes = _validate_resume_metadata(
             payload,
             log=restore_log,
             result_dir=restore_result,
             joint_config=joint_config,
             target_epochs=args.epochs,
             allow_batch_size_change=args.allow_batch_size_change,
+            allow_sequence_batch_size_change=args.allow_sequence_batch_size_change,
             allow_learning_rate_change=args.allow_learning_rate_change,
             recorded_utc=summary["started_utc"],
             historical_branch=branch is not None,
@@ -762,6 +786,9 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         elif "branch_origin" in original_summary:
             summary["branch_origin"] = original_summary["branch_origin"]
         resume_position = (payload["epoch"], payload["global_step"])
+        sequence_batch_size_changes = _resume_batch_size_changes(
+            payload, joint_config, summary["started_utc"], key="sequence_batch_size"
+        )
         learning_rate_changes = _resume_learning_rate_changes(
             payload, joint_config, summary["started_utc"]
         )
@@ -788,17 +815,19 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             "frozen_sequence_monitor", "per-step"
         )
         del payload
-        summary["length_batch_size_changes"] = batch_size_changes
+        summary["length_batch_size_changes"] = length_batch_size_changes
+        if sequence_batch_size_changes:
+            summary["sequence_batch_size_changes"] = sequence_batch_size_changes
         summary["learning_rate_changes"] = learning_rate_changes
         if status_gradient_changes:
             summary["status_gradient_changes"] = status_gradient_changes
         if zero_nt_length_weight_changes:
             summary["zero_nt_length_weight_changes"] = zero_nt_length_weight_changes
-        if batch_size_changes:
+        if length_batch_size_changes or sequence_batch_size_changes:
             print(
-                "Length batch size changes are recorded. One sequence batch per "
-                "length update is unchanged; sequence updates per epoch therefore "
-                "depend on length batch size. Learning rates are not rescaled.",
+                "Joint training pairs one sequence batch with each length update. "
+                "Sequence examples per epoch depend on both batch sizes. "
+                "Batch size changes do not rescale learning rates.",
                 file=sys.stderr,
                 flush=True,
             )
@@ -949,6 +978,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             loss_weights=weights,
             joint_config=joint_config,
             allow_batch_size_change=args.allow_batch_size_change,
+            allow_sequence_batch_size_change=args.allow_sequence_batch_size_change,
             allow_learning_rate_change=args.allow_learning_rate_change,
             allow_status_gradient_change=args.allow_status_gradient_change,
             allow_zero_nt_length_weight_change=args.allow_zero_nt_length_weight_change,
@@ -1024,7 +1054,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         loss_weights=weights,
         data_order_seed=args.random_seed,
         joint_config=joint_config,
-        length_batch_size_changes=tuple(batch_size_changes),
+        length_batch_size_changes=tuple(length_batch_size_changes),
+        sequence_batch_size_changes=tuple(sequence_batch_size_changes),
         input_pipeline=summary["input_pipeline"],
         learning_rate_changes=tuple(learning_rate_changes),
         branch_origin=summary.get("branch_origin"),
@@ -1089,6 +1120,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                 }
                 if learning_rate_changes:
                     row["learning_rate_changes"] = learning_rate_changes
+                if sequence_batch_size_changes:
+                    row["sequence_batch_size_changes"] = sequence_batch_size_changes
                 if status_gradient_changes:
                     row["status_gradient_changes"] = status_gradient_changes
                 if zero_nt_length_weight_changes:

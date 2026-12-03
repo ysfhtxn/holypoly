@@ -19,8 +19,12 @@ import numpy as np  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
 from holypoly.core.config import load_config  # noqa: E402
+from holypoly.evaluation.cdna import (  # noqa: E402
+    TOOLS,
+    add_dorado_source_arguments,
+    extract,
+)
 
-TOOLS = ("Holypoly", "Dorado")
 COLORS = {"Holypoly": "#4477AA", "Dorado": "#CC9933"}
 
 
@@ -179,6 +183,9 @@ def render(output: Path, sample: str, bin_width_nt: float) -> None:
                 index, width, left=left, color=color or COLORS[tool], height=0.55
             )
             if width >= 10:
+                dark_fill = category == "error_or_missing" or (
+                    category == "positive_length" and tool == "Holypoly"
+                )
                 axes[1, 1].text(
                     left + width / 2,
                     index,
@@ -186,7 +193,7 @@ def render(output: Path, sample: str, bin_width_nt: float) -> None:
                     ha="center",
                     va="center",
                     fontsize=8,
-                    color="white" if category == "positive_length" else "#222222",
+                    color="white" if dark_fill else "#222222",
                 )
             left += width
     axes[1, 1].set(
@@ -241,11 +248,11 @@ def render(output: Path, sample: str, bin_width_nt: float) -> None:
 
 
 def main() -> None:
-    """Extract BAM tags in the existing Bonito environment, then plot on CPU."""
+    """Load saved Dorado results or extract BAM tags, then plot on CPU."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/local.yaml"))
     parser.add_argument("--holypoly", type=Path, required=True)
-    parser.add_argument("--dorado-bam", type=Path, required=True)
+    add_dorado_source_arguments(parser)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sample-name", default="cDNA")
     parser.add_argument("--bin-width-nt", type=float, default=5)
@@ -254,29 +261,34 @@ def main() -> None:
         raise ValueError("sample-name must be a simple dataset label")
     if not math.isfinite(args.bin_width_nt) or args.bin_width_nt <= 0:
         raise ValueError("bin-width-nt must be positive and finite")
-    project = Path(__file__).resolve().parents[1]
-    python = project / "src/bonito/.venv/bin/python"
-    if not python.is_file():
-        raise FileNotFoundError("existing Bonito Python environment is required")
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    env["PYTHONPATH"] = str(project / "src") + os.pathsep + env.get("PYTHONPATH", "")
-    subprocess.run(
-        [
-            str(python),
-            "-m",
-            "holypoly.evaluation.cdna",
-            "--config",
-            str(args.config),
-            "--holypoly",
-            str(args.holypoly),
-            "--dorado-bam",
-            str(args.dorado_bam),
-            "--output",
-            str(args.output),
-        ],
-        env=env,
-        check=True,
-    )
+    if args.dorado_tsv is not None:
+        extract(args)
+    else:
+        project = Path(__file__).resolve().parents[1]
+        python = project / "src/bonito/.venv/bin/python"
+        if not python.is_file():
+            raise FileNotFoundError("existing Bonito Python environment is required")
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        env["PYTHONPATH"] = (
+            str(project / "src") + os.pathsep + env.get("PYTHONPATH", "")
+        )
+        subprocess.run(
+            [
+                str(python),
+                "-m",
+                "holypoly.evaluation.cdna",
+                "--config",
+                str(args.config),
+                "--holypoly",
+                str(args.holypoly),
+                "--dorado-bam",
+                str(args.dorado_bam),
+                "--output",
+                str(args.output),
+            ],
+            env=env,
+            check=True,
+        )
     config = load_config(args.config)
     assert config.paths.work_root is not None
     output = (config.paths.work_root / args.output).resolve()
