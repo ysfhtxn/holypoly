@@ -9,7 +9,6 @@
 ```bash
 PYTHONPATH=src src/bonito/.venv/bin/python -m holypoly.datasets.build \
   --config configs/local.yaml \
-  --bonito-bam basecalls/<sample>/basecalls.bam \
   --dorado-bam dorado_calls/<sample>/dorado_basecalls.bam \
   --pod5-dir pod5/<sample> --reference fixed_len_ref.fa \
   --output-dir metadata/experiment \

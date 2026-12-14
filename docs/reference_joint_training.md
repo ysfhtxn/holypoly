@@ -45,7 +45,8 @@ Status loss 为原两个 head 的 status logits 均值上的三分类交叉熵�
 
 保留 Bonito 原 CRF head、
 解码及参数名称；冻结卷积、upsample、CRF 和较早 Transformer，仅解冻最后 N 层。
-不使用 `torch.nn.CTCLoss` 替代原生 CTC-CRF。长度头固定为 sum pooling。
+序列损失使用 Bonito 原生 CTC-CRF。新训练有逐 read `s_local` 时默认使用 TCN 门控
+积分长度头，其余数据可使用 sum pooling。
 
 脚本默认：5 轮、长度 batch=32（直接 CLI 默认 4）、head batch=1、最后 1 层、head LR=1e-3、
 encoder LR=1e-5、Huber delta=10 nt、basecall 权重=0.1、seed=20260923。
@@ -143,6 +144,23 @@ bash scripts/run_joint_training.sh \
 脚本环境变量分别映射到 `--supervise-status`、`--lambda-length`、
 `--lambda-status`、`--lambda-basecall`；`HUBER_DELTA_NT` 对应 `--huber-delta-nt`。
 所有设置进入日志、run summary 和 checkpoint。旧两项 loss 的 run 不会被改写。
+
+### 门控积分与局部速度表
+
+新训练有配套局部速度时默认选 `tcn` 和 `gated_rate_integral`。可在
+`configs/local.yaml` 将已审核的 96-base 普通窗口表配给长度清单。键和值都相对于
+work root。
+
+```yaml
+joint_training:
+  s_local_manifests:
+    metadata/experiment/length/manifest.tsv: metadata/timing/timing_reference.tsv
+```
+
+联合训练和随后测试会按长度清单查表，并校验来源和表的 SHA256。显式
+`--s-local-manifest`（脚本 `S_LOCAL_MANIFEST`）优先。长度清单内每条 read 都有
+`s_local` 时也可直接使用门控积分。续训省略头类型时从 checkpoint 读取，外部速度表
+须与保存的来源一致。显式选择 `--length-head-type sum_mean_duration` 可以做 MLP 对照。
 
 ### 0 nt 长度回归权重消融
 
@@ -345,11 +363,11 @@ bash scripts/run_joint_training.sh \
 ```
 
 保留原命令中其余模型和 loss 参数。恢复 optimizer 后，按命名参数组设置本次命令
-请求的学习率，保留 Adam 动量等历史状态；省略学习率参数时使用 CLI/脚本默认值，
-不会自动沿用 checkpoint 中的值。日志、checkpoint 和运行汇总中的
-`learning_rate_changes` 记录变更前后两组学习率、最后完成的 epoch、global step
-及时间。新 epoch 的 `joint_config` 记录实际学习率，旧记录保持原样；不添加自动
-学习率调度。旧 checkpoint 无此变更字段仍可恢复。
+请求的基础学习率，保留 Adam 动量等历史状态。基础学习率与保存的配置一致时，
+直接恢复 optimizer 中的实际学习率。省略学习率参数时使用 CLI/脚本的默认基础值，
+续训时请显式传入原先使用的非默认学习率。日志、checkpoint 和运行汇总中的
+`learning_rate_changes` 记录手动变更前后的基础学习率、最后完成的 epoch、
+global step 及时间。`joint_config` 记录配置的基础学习率。
 默认开启 `--allow-learning-rate-change`；独立入口用
 `--no-allow-learning-rate-change`，脚本用 `ALLOW_LEARNING_RATE_CHANGE=0` 恢复严格
 学习率匹配。严格匹配只检查本次请求与最新 checkpoint，允许历史中存在已记录的变化。
@@ -362,6 +380,30 @@ batch 从 8 改为 64 后，每轮更新从 3500 次降为 438 次；head batch=
 续训可先加 `--dry-run`：读取两份 manifest、日志、运行汇总和 checkpoint 的
 CPU mmap 元数据，检查 batch/学习率变更和历史一致性；不加载模型到 GPU、不读 POD5
 信号、不写实验文件。实际恢复时仍会检查 loss、模型结构及 optimizer 状态。
+
+### 早停与自动降学习率
+
+联合训练可分别启用早停和基于验证集长度 MAE 的降学习率。两项在新实验中默认关闭。
+例如在原训练命令前设置以下环境变量，最多训练 20 轮，连续 2 个验证 epoch 无显著
+改善时将两组学习率乘 0.5，连续 5 个验证 epoch 无显著改善时结束训练。
+
+```bash
+GPU_ID=0 EPOCHS=20 EARLY_STOPPING_PATIENCE=5 LR_PLATEAU_PATIENCE=2 \
+LR_PLATEAU_FACTOR=0.5 LR_PLATEAU_MIN_SCALE=0.01 VALIDATION_MIN_DELTA_NT=0.05 \
+bash scripts/run_joint_training.sh --dataset-dir metadata/experiment configs/local.yaml
+```
+
+直接调用联合训练入口时使用 `--early-stopping-patience`、`--lr-plateau-patience`、
+`--lr-plateau-factor`、`--lr-plateau-min-scale` 和 `--validation-min-delta-nt`。
+改善须大于 `validation_min_delta_nt`，首次验证建立比较基准，每次显著改善重新计数。
+降学习率后早停仍按连续无改善轮数计数。两组最低率为各自基础学习率乘最低比例。
+触发早停的轮次完成日志和 checkpoint 保存，随后从已完成轮次中按最低验证 MAE 选模。
+
+checkpoint 保存 `validation_control` 的设置、MAE 基准、连续轮数和学习率比例。
+续训或创建历史分支时继承省略的设置，将任一 patience 显式设为 `0` 可关闭对应功能。
+修改设置或手动改变基础学习率时，从续训后的第一次验证重新计数。保持基础学习率时
+沿用已保存的实际学习率。训练日志中的 `learning_rates` 与 `next_learning_rates`
+分别记录当轮和下一轮的实际学习率，运行汇总记录 `completed_epoch` 和 `stop_reason`。
 
 ## 如何判断收益
 

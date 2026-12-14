@@ -96,6 +96,11 @@ def pipeline(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "PROFILE_BATCHES",
         "ALLOW_LEARNING_RATE_CHANGE",
         "ALLOW_SEQUENCE_BATCH_SIZE_CHANGE",
+        "EARLY_STOPPING_PATIENCE",
+        "LR_PLATEAU_PATIENCE",
+        "LR_PLATEAU_FACTOR",
+        "LR_PLATEAU_MIN_SCALE",
+        "VALIDATION_MIN_DELTA_NT",
         "ISOLATE_STATUS_GRADIENTS",
         "ALLOW_STATUS_GRADIENT_CHANGE",
     }
@@ -195,6 +200,31 @@ def test_learning_rate_change_defaults_to_allowed(pipeline, setting) -> None:
         ) in arguments
         assert arguments[arguments.index("--head-learning-rate") + 1] == "0.0003"
         assert arguments[arguments.index("--encoder-learning-rate") + 1] == "0.000003"
+
+
+def test_validation_control_options_reach_preflight_and_training(pipeline) -> None:
+    """A zero patience and the plateau policy reach both calls unchanged."""
+    _, work, environment = pipeline
+    options = {
+        "EARLY_STOPPING_PATIENCE": "0",
+        "LR_PLATEAU_PATIENCE": "2",
+        "LR_PLATEAU_FACTOR": "0.4",
+        "LR_PLATEAU_MIN_SCALE": "0.02",
+        "VALIDATION_MIN_DELTA_NT": "0.05",
+    }
+    environment.update(options, RESUME="1")
+    completed = run_script(pipeline)
+    assert completed.returncode == 0, completed.stderr
+    training = [
+        row
+        for row in calls(work)
+        if row[:2] == ["-m", "holypoly.training.joint_command"]
+    ]
+    assert len(training) == 2
+    for arguments in training:
+        for key, value in options.items():
+            flag = "--" + key.lower().replace("_", "-")
+            assert arguments[arguments.index(flag) + 1] == value
 
 
 @pytest.mark.parametrize("allow_sequence_change", ["0", "1", "invalid"])
@@ -494,13 +524,17 @@ def test_invalid_timing_configuration_stops_before_training(
     assert not calls(work)
 
 
-@pytest.mark.parametrize("head_type", ["legacy", "tcn"])
-def test_head_type_reaches_training_preflight(pipeline, head_type: str) -> None:
-    """Pass the selected architecture without launching training in dry-run mode."""
+@pytest.mark.parametrize("head_type", [None, "legacy", "tcn"])
+def test_head_type_reaches_training_preflight(pipeline, head_type: str | None) -> None:
+    """An omitted shell override lets joint training choose the matching head."""
     _, work, environment = pipeline
-    environment["HEAD_TYPE"] = head_type
+    if head_type is not None:
+        environment["HEAD_TYPE"] = head_type
     result = run_script(pipeline, "--dry-run")
     assert result.returncode == 0, result.stdout + result.stderr
     recorded = calls(work)
     assert len(recorded) == 1
-    assert recorded[0][recorded[0].index("--head-type") + 1] == head_type
+    if head_type is None:
+        assert "--head-type" not in recorded[0]
+    else:
+        assert recorded[0][recorded[0].index("--head-type") + 1] == head_type

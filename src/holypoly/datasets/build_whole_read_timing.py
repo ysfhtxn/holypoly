@@ -64,6 +64,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if config.paths.data_root is None or config.paths.work_root is None:
         raise ValueError("data_root and work_root are required")
     data, work = config.paths.data_root.resolve(), config.paths.work_root.resolve()
+    pod5_root = config.paths.resolve_pod5_root()
     _, subdir, chunk_size = resolve_dataset_bundle(
         args.dataset_dir,
         work_root=work,
@@ -103,7 +104,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if len(wanted) != len(records):
         raise ValueError("whole-read timing requires one length row per read")
     sequence_records = load_sequence_manifest(
-        sequence, records, source_manifest_sha256=length_digest, data_root=data
+        sequence,
+        records,
+        source_manifest_sha256=length_digest,
+        data_root=data,
+        pod5_root=pod5_root,
     )
     summary: dict[str, Any] = {
         "workflow": WHOLE_READ_TIMING_WORKFLOW,

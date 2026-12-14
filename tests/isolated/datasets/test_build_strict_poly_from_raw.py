@@ -47,8 +47,6 @@ def raw_fixture(strict_fixture):
             str(data),
             "--work-root",
             str(work),
-            "--bonito-bam",
-            str(bam),
             "--dorado-bam",
             str(bam),
             "--pod5-dir",
@@ -114,7 +112,7 @@ def test_fresh_raw_build_requires_no_existing_manifest_and_preserves_inputs(
     assert result["selection_scope"] == module.strict.SELECTION_SCOPE
     assert result["current_stage"] == "finished"
     assert result["selected_reads"] == 12
-    assert len(opened_bams) == 3  # One Bonito + two Dorado passes, never a fourth.
+    assert opened_bams == [str(args.dorado_bam)] * 2
     assert (
         result["stages"]["strict"]["move_source"] == "this_run_sequence_scan_in_memory"
     )
@@ -202,8 +200,10 @@ def test_plan_does_not_scan_raw_data_or_write_any_manifest(raw_fixture, monkeypa
     monkeypatch.setattr(pysam, "AlignmentFile", forbidden)
     monkeypatch.setattr(pod5, "Reader", forbidden)
     result = module.run(args)
-    assert result["resources"]["bonito_passes"] == 1
     assert result["resources"]["dorado_passes"] == 2
+    assert result["resources"]["full_scan_bam_bytes"] == (
+        2 * args.dorado_bam.stat().st_size
+    )
     assert result["nominal_lengths_nt"] == [0, 50]
     assert list(work.iterdir()) == []
 

@@ -3,6 +3,7 @@
 paths:
   data_root: /path/to/read-only/data
   work_root: /path/to/writable/work
+  # pod5_root: /path/to/optional/raw/pod5
 
 # Standard training: pass both manifests to scripts/run_reference_joint.sh.
 # The model is shared by joint training, evaluation and inference.

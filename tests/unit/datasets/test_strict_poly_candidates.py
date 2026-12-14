@@ -180,6 +180,33 @@ def test_local_extension_matches_full_read_fixed_level_mask(max_gap):
             assert actual == expected
 
 
+@pytest.mark.parametrize(("size", "hop"), [(12, 2), (21, 2), (50, 2), (60, 3)])
+@pytest.mark.parametrize("extra_samples", [0, 203])
+def test_window_stats_match_independent_medians(size, hop, extra_samples):
+    """Reuse aligned halves without changing drift, MAD or the input signal."""
+    rng = np.random.default_rng(31)
+    values = rng.integers(-4, 6, size + extra_samples).astype(float)
+    original = values.copy()
+    stats = _window_stats(values, size, hop)
+    starts = np.arange(0, len(values) - size + 1, hop)
+    windows = np.stack([values[start : start + size] for start in starts])
+    median = np.median(windows, axis=1)
+    half = size // 2
+    expected = {
+        "start": starts,
+        "end": starts + size,
+        "center": starts + half,
+        "m": median,
+        "s": 1.4826 * np.median(np.abs(windows - median[:, None]), axis=1),
+        "d": np.abs(
+            np.median(windows[:, :half], axis=1) - np.median(windows[:, half:], axis=1)
+        ),
+    }
+    for key, array in expected.items():
+        np.testing.assert_array_equal(stats[key], array)
+    np.testing.assert_array_equal(values, original)
+
+
 @pytest.mark.parametrize("side", ["left", "right"])
 @pytest.mark.parametrize("size", [12, 21, 50])
 def test_binary_search_context_matches_full_window_masks(side, size):

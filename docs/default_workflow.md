@@ -9,7 +9,7 @@
 `training.bonito_model`。原始目录只读，输出目录必须位于 work root 且尚不存在。
 示例中的 `<sample>` 和 `experiment` 换成实际输入及新实验名称。
 
-准备过程读取 BAM 和所需 POD5 元数据，不加载整批 signal 或使用 GPU。
+准备过程使用一份比对到构建 FASTA 且含 moves 的 Dorado BAM，并读取所需 POD5 元数据。
 完整扫描前报告 BAM 大小、预计时间、CPU/内存及 audit 输出大小；先用
 `--max-records 10000 --per-group 20` 和新 smoke 目录验证。
 受限 BAM 前缀缺少共同 read 或长度组不能代表全数据缺组。
@@ -20,7 +20,6 @@
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
 src/bonito/.venv/bin/python -m holypoly.datasets.build \
   --config configs/local.yaml \
-  --bonito-bam basecalls/<sample>/basecalls.bam \
   --dorado-bam dorado_calls/<sample>/dorado_basecalls.bam \
   --pod5-dir pod5/<sample> --reference fixed_len_ref.fa \
   --output-dir metadata/experiment \
@@ -48,8 +47,9 @@ bash scripts/run_joint_training.sh --dataset-dir metadata/experiment --dry-run
 
 `--dataset-dir` 接受外部 work root 下的常规 v4、strict-poly-candidate-v1 或
 head-free-platform-qc-v1 成品目录。预检根据制作摘要定位最终的两张表，核验完成状态、
-SHA256、split 和配对关系，并使用摘要记录的输入样本数。常规 v4 的 head 默认是
-`legacy`，两个 QC 方法默认是 `tcn`。目录模式显式指定物理设备 `GPU_ID`。
+SHA256、split 和配对关系，并使用摘要记录的输入样本数。有配套 `s_local` 的新实验
+默认使用 TCN 门控积分。其余数据采用原 head 配置，两个 QC 方法的 head 默认是
+`tcn`。目录模式显式指定物理设备 `GPU_ID`。
 
 已有配套表可以按原顺序直接传入长度和序列 manifest。`run_reference_joint.sh` 和两个
 原 QC 训练脚本仍可作为兼容入口。
@@ -66,7 +66,7 @@ total_loss = 1.0 × Huber(length, nominal_length; delta=10 nt)
            + 0.1 × Bonito_native_CTC_CRF(head_signal, reference_head)
 ```
 
-常规 v4 使用 sum pooling。默认仅解冻 encoder 最后一个 Transformer 层和 Poly heads，
+长度回归采用 Huber。默认仅解冻 encoder 最后一个 Transformer 层和 Poly heads，
 原 CRF head 冻结。
 status 为普通 CE，系数不是类别权重。location 不监督；无 failure 训练例时不验证
 failure 检测。原始 `length_only` manifest 保持原样，联合入口显式开启弱 status。

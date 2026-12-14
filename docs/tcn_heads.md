@@ -2,8 +2,9 @@
 
 ## 速度归一化门控积分长度头
 
-`length_head_type` 可选 `sum_mean_duration`（默认，保持既有 MLP 路径）或
-`gated_rate_integral`（需同时选择 `head_type=tcn`、`length_head_mode=sum`）。
+`length_head_type` 可选 `sum_mean_duration`（MLP）或 `gated_rate_integral`（配套
+`head_type=tcn`、`length_head_mode=sum`）。新联合训练有逐 read `s_local` 时默认
+使用门控积分。
 旧 checkpoint 没有该字段时继续恢复原结构；原有 `tcn_length_features=sum` 与
 `sum_mean_duration` 均保留。新头需要新建实验，不能直接续训旧 MLP checkpoint。
 
@@ -89,7 +90,7 @@ checkpoint 自动抽取同一 96-base 普通窗口速度，也支持此开关；
 `--use-timing-reference`。积分规律测试作用于 TCN 输出 h，不表示原始信号翻倍后
 encoder/TCN 特征也完全相同。是否改善 60/80 nt 区分或 150 nt 外推仍需新实验验证。
 
-通过 `head_type=legacy/tcn` 切换，默认继续使用 legacy。TCN 接收 Bonito 原 CRF
+通过 `head_type=legacy/tcn` 切换。TCN 接收 Bonito 原 CRF
 投影前的 `[B,T,C]` 特征；Bonito、原 CRF、原始数据处理和损失定义均不改变。
 
 两个分支有独立的投影层和四个残差块。各自先做

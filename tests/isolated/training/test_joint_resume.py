@@ -519,6 +519,11 @@ def test_resume_dry_run_checks_checkpoint_without_signals_or_gpu(
     checkpoint = work / "models/synthetic-resume/heads.pt"
     checkpoint.parent.mkdir(parents=True)
     torch.save({"epoch": 1, "global_step": 3, "joint_config": config}, checkpoint)
+    with args.config.open("a") as stream:
+        stream.write(
+            "\njoint_training:\n  s_local_manifests:\n"
+            f"    {manifest.relative_to(work)}: unused-speed-table.tsv\n"
+        )
 
     def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("resume dry-run must not initialize model or GPU")

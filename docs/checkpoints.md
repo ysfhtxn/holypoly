@@ -58,6 +58,10 @@ batch size 和 head/encoder 学习率。序列 batch size 可通过
 旧冻结入口会拒绝 joint checkpoint。评估可沿用现有 `training.evaluate`。
 见[联合训练说明](reference_joint_training.md)。
 
+启用早停或自动降学习率时，`validation_control` 记录验证 MAE 比较基准、连续轮数和
+学习率比例，恢复时与 optimizer 的实际学习率一起读取。手动设置不同的基础学习率会
+重新开始验证计数。
+
 从指定历史 joint 快照创建分支，用 `--resume-from
 models/<parent>/heads.epoch_0005.pt --run-id <new-run>`（脚本为 `RESUME_FROM`）。
 这会复制截至第 5 轮的快照和日志，在新目录恢复 optimizer 并训练后续轮次；

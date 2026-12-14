@@ -15,11 +15,12 @@ import pysam
 import pytest
 import torch
 
+from holypoly.datasets import prepare as prepare_module
 from holypoly.datasets.prepare import (
+    CONSTRUCT_ASSIGNMENT_SOURCE,
     balance_and_split,
     bam_records,
     build_parser,
-    construct_assignments,
     flank_boundary,
     head_boundary,
     head_free_bounds,
@@ -27,7 +28,6 @@ from holypoly.datasets.prepare import (
     move_bounds,
     poly_like,
     prepare,
-    read_uuid,
 )
 from holypoly.training.data import (
     PolyTrainingDataset,
@@ -68,21 +68,6 @@ def test_bam_progress_preserves_records_and_can_be_disabled(
     assert [record.query_name for record in silent] == expected
 
 
-def test_chunk_uuid_and_inconsistent_constructs(tmp_path: Path) -> None:
-    read_id = str(UUID(int=1))
-    assert read_uuid(read_id + ":0:2") == read_id
-    with pytest.raises(ValueError):
-        read_uuid(read_id + ":invalid")
-    path = tmp_path / "chunks.bam"
-    header = {"SQ": [{"SN": name, "LN": len(HEAD)} for name in NAMES]}
-    with pysam.AlignmentFile(path, "wb", header=header) as bam:
-        bam.write(alignment(read_id + ":0:2", 20))
-        bam.write(alignment(read_id + ":1:2", 40))
-    assigned, conflicts, _ = construct_assignments(path, dict.fromkeys(NAMES, HEAD), 0)
-    assert assigned[read_id] == "3_40A"
-    assert conflicts == {read_id}
-
-
 @pytest.mark.parametrize("reverse", [False, True])
 def test_head_flank_and_moves_preserve_raw_orientation(reverse: bool) -> None:
     record = alignment("synthetic", 20, reverse)
@@ -95,6 +80,25 @@ def test_head_flank_and_moves_preserve_raw_orientation(reverse: bool) -> None:
     record.set_tag("mv", array("b", [6, 1]))
     with pytest.raises(ValueError, match="length_mismatch"):
         move_bounds(record, end, start)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_moves_keep_shared_coordinates_and_fractional_last_block(reverse: bool) -> None:
+    record = pysam.AlignedSegment()
+    record.flag = 16 if reverse else 0
+    record.query_sequence = "ACGTA"
+    record.set_tag("mv", array("b", [6, 0, 2, 0, 1, 0, 2, 0]))
+    record.set_tag("ts", 11)
+    record.set_tag("ns", 50)
+    assert move_bounds(record, 0, 5) == (17, 50)
+    assert move_bounds(record, 0, 3) == ((29, 50) if reverse else (17, 41))
+    assert move_bounds(record, 0, 0) == ((50, 50) if reverse else (17, 17))
+    assert move_bounds(record, 1, 2) == ((41, 41) if reverse else (17, 29))
+    with pytest.raises(ValueError, match="base_bounds_outside_moves"):
+        move_bounds(record, 0, 6)
+    record.set_tag("ns", 47)
+    with pytest.raises(ValueError, match="moves_outside_raw_signal"):
+        move_bounds(record, 0, 5)
 
 
 def test_missing_flank_truncation_zero_and_interruption_rules() -> None:
@@ -136,6 +140,7 @@ def test_flank_inference_requires_support_and_rejects_ties() -> None:
     ("tag", "value", "reason"),
     [
         ("ts", -1, "invalid_move_table"),
+        ("mv", array("b", [6, 1, -1]), "invalid_move_table"),
         ("ns", 15, "outside_raw_signal"),
         ("pi", "parent", "split_or_duplex"),
     ],
@@ -258,6 +263,91 @@ def _quota_alignment(
         record.set_tag("mv", array("b", [6] + [1, 0] * record.query_length))
         record.set_tag("ns", 10 + record.query_length * 12)
     return record
+
+
+def test_batched_pod5_metadata_matches_single_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Group lookups by file and preserve the original manifest and audit."""
+    records = [
+        _quota_alignment(index + 1, length)
+        for index, length in enumerate([0] * 3 + [20] * 5 + [40] * 3)
+    ]
+    sample_counts: dict[str, dict[str, int]] = {
+        "synthetic.pod5": {},
+        "second.pod5": {},
+    }
+    for index, record in enumerate(records):
+        filename = "second.pod5" if index % 2 else "synthetic.pod5"
+        record.set_tag("fn", filename)
+        sample_counts[filename][record.query_name] = record.get_tag("ns") + 2
+    missing, duplicate = records[3].query_name, records[4].query_name
+    args, _ = quota_setup(tmp_path, monkeypatch, records)
+    (args.data_root / "second.pod5").touch()
+    args.structure = "head-poly"
+    args.stop_when_full = False
+    calls: list[tuple[str, list[str]]] = []
+
+    class MetadataReader:
+        def __init__(self, path: Path) -> None:
+            self.filename = path.name
+
+        def __enter__(self) -> MetadataReader:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def reads(self, *, selection: list[str], missing_ok: bool):
+            assert missing_ok
+            calls.append((self.filename, selection))
+            # POD5 rows can arrive in their file order.
+            for read_id in reversed(selection):
+                if read_id != missing:
+                    result = SimpleNamespace(
+                        read_id=UUID(read_id),
+                        num_samples=sample_counts[self.filename][read_id],
+                    )
+                    yield result
+                    if read_id == duplicate:
+                        yield result
+
+    monkeypatch.setattr(pod5, "Reader", MetadataReader)
+    batched = prepare(args)
+    batched_output = args.work_root / args.output_dir
+    assert calls == [(path, list(reads)) for path, reads in sample_counts.items()]
+    assert batched["audit_counts"]["missing_or_duplicate_pod5_read"] == 2
+    with (batched_output / "audit.tsv").open() as handle:
+        audit = {
+            row["read_id"]: row["status"]
+            for row in csv.DictReader(handle, delimiter="\t")
+        }
+    assert audit[missing] == audit[duplicate] == "missing_or_duplicate_pod5_read"
+
+    monkeypatch.setattr(prepare_module, "POD5_METADATA_BATCH_SIZE", 1)
+    args.output_dir = Path("metadata/single-query")
+    single = prepare(args)
+    single_output = args.work_root / args.output_dir
+    for name in ("manifest.tsv", "audit.tsv"):
+        assert (batched_output / name).read_bytes() == (
+            single_output / name
+        ).read_bytes()
+    assert batched["metadata_collection"] == single["metadata_collection"]
+
+
+def test_batch_lookup_isolates_read_local_value_error() -> None:
+    """A failed grouped lookup can be retried with individual UUIDs."""
+
+    def reads(*, selection: list[str], missing_ok: bool):
+        assert missing_ok
+        for read_id in selection:
+            if read_id == "unreadable":
+                raise ValueError("malformed_record")
+            yield SimpleNamespace(read_id=read_id, num_samples=120)
+
+    assert prepare_module._pod5_sample_counts(
+        SimpleNamespace(reads=reads), ["valid", "unreadable"]
+    ) == {"valid": 120, "unreadable": "malformed_record"}
 
 
 @pytest.mark.parametrize("poly_types", [("polyA",), ("polyA", "polyT")])
@@ -427,8 +517,8 @@ def test_builder_roundtrip_through_training_dataset(
     truncated.query_sequence = HEAD + "A" * 20
     truncated.cigar = [(0, 24), (4, 20)]
     records.append(truncated)
-    conflicting = alignment(str(UUID(int=100)), 20)
-    records.append(conflicting)
+    duplicate = alignment(str(UUID(int=100)), 20)
+    records.extend([duplicate, duplicate])
     for record in records:
         if not with_flank:
             length = [0, 20, 40][record.reference_id]
@@ -437,16 +527,9 @@ def test_builder_roundtrip_through_training_dataset(
         record.set_tag("mv", array("b", [6] + [1, 0] * record.query_length))
         record.set_tag("ns", 10 + record.query_length * 12)
     header = {"SQ": [{"SN": name, "LN": len(HEAD)} for name in NAMES]}
-    for filename in ["bonito.bam", "dorado.bam"]:
-        with pysam.AlignmentFile(data_root / filename, "wb", header=header) as bam:
-            for record in records:
-                if filename == "bonito.bam":
-                    record.query_name += ":0:1"
-                else:
-                    record.query_name = record.query_name.split(":")[0]
-                bam.write(record)
-            if filename == "bonito.bam":
-                bam.write(alignment(str(UUID(int=100)) + ":1:2", 40))
+    with pysam.AlignmentFile(data_root / "dorado.bam", "wb", header=header) as bam:
+        for record in records:
+            bam.write(record)
     # Real Dorado drops a fractional terminal move block; POD5 retains it.
     sample_counts = {record.query_name: record.get_tag("ns") + 2 for record in records}
 
@@ -465,7 +548,10 @@ def test_builder_roundtrip_through_training_dataset(
         def reads(
             self, *, selection: list[str], missing_ok: bool
         ) -> list[SimpleNamespace]:
-            return [SimpleNamespace(num_samples=sample_counts[selection[0]])]
+            return [
+                SimpleNamespace(read_id=read_id, num_samples=sample_counts[read_id])
+                for read_id in selection
+            ]
 
     monkeypatch.setattr(pod5, "Reader", MetadataReader)
     args = build_parser().parse_args(
@@ -474,8 +560,6 @@ def test_builder_roundtrip_through_training_dataset(
             str(data_root),
             "--work-root",
             str(work_root),
-            "--bonito-bam",
-            "bonito.bam",
             "--dorado-bam",
             "dorado.bam",
             "--reference",
@@ -496,9 +580,8 @@ def test_builder_roundtrip_through_training_dataset(
     progress_output = capsys.readouterr()
     assert progress_output.out == ""
     for stage in (
-        "1/3 Bonito constructs",
-        "2/3 Dorado flank candidates",
-        "3/3 Dorado boundaries / POD5 metadata",
+        "1/2 Dorado flank candidates",
+        "2/2 Dorado boundaries / POD5 metadata",
     ):
         assert stage in progress_output.err
     output = work_root / "metadata/poly-dataset"
@@ -510,7 +593,8 @@ def test_builder_roundtrip_through_training_dataset(
     )
     assert len(records_loaded) == expected_count
     assert summary["flank_sequence"] == (FLANK if with_flank else "")
-    assert summary["audit_counts"]["conflicting_bonito_constructs"] == 1
+    assert summary["audit_counts"]["duplicate_dorado_primary"] == 1
+    assert summary["construct_assignment_source"] == CONSTRUCT_ASSIGNMENT_SOURCE
     assert summary["arguments"]["poly_types"] == list(poly_types)
     assert summary["missing_positive_strata"] == []
     assert all(

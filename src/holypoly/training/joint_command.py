@@ -11,7 +11,7 @@ import sys
 from collections import Counter
 from collections.abc import Sequence
 from contextlib import ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -78,6 +78,7 @@ from holypoly.training.sequence_data import (
     load_sequence_manifest,
 )
 from holypoly.training.timing_reference import load_local_speeds, load_timing_references
+from holypoly.training.validation_control import ValidationControl
 
 
 def _validate_resume_metadata(
@@ -252,8 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help=(
-            "Apply requested head/encoder learning rates after optimizer restore "
-            "on resume (default); --no-allow-learning-rate-change requires matching"
+            "Allow changing the configured head/encoder rates on resume (default); "
+            "matching configured rates restore the effective optimizer rates"
         ),
     )
     parser.add_argument(
@@ -288,7 +289,35 @@ def build_parser() -> argparse.ArgumentParser:
             "when restoring a checkpoint"
         ),
     )
-    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=5,
+        help="Maximum total epochs, counting restored epochs",
+    )
+    parser.add_argument(
+        "--early-stopping-patience",
+        type=int,
+        help="Stop after this many stalled validation epochs. Set 0 to disable.",
+    )
+    parser.add_argument(
+        "--lr-plateau-patience",
+        type=int,
+        help="Reduce both rates after this many stalled epochs. Set 0 to disable.",
+    )
+    parser.add_argument(
+        "--lr-plateau-factor", type=float, help="Rate multiplier on a plateau (0.5)"
+    )
+    parser.add_argument(
+        "--lr-plateau-min-scale",
+        type=float,
+        help="Minimum fraction of configured learning rates (0.01)",
+    )
+    parser.add_argument(
+        "--validation-min-delta-nt",
+        type=float,
+        help="Minimum absolute validation MAE improvement in nt (0)",
+    )
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--sequence-batch-size", type=int, default=1)
     parser.add_argument(
@@ -323,13 +352,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--chunk-size-samples", type=int, default=12000)
     parser.add_argument("--hidden-features", type=int, default=128)
-    parser.add_argument("--head-type", choices=("legacy", "tcn"))
+    parser.add_argument(
+        "--head-type",
+        choices=("legacy", "tcn"),
+        help="New runs with s_local available default to TCN with gated integration",
+    )
     add_integral_head_arguments(parser)
     parser.add_argument(
         "--s-local-manifest",
         type=Path,
-        help="Audited 96-base ordinary-window timing table; "
-        "otherwise use manifest s_local",
+        help="Audited 96-base ordinary-window timing table. Defaults to the "
+        "configured table for this manifest or s_local in the length manifest.",
     )
     parser.add_argument(
         "--tcn-length-features",
@@ -395,14 +428,26 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         return _run(args, resources)
 
 
+def _validate_head_arguments(args: argparse.Namespace) -> None:
+    """Check explicit and manifest-resolved head settings."""
+    if args.isolate_status_gradients and (
+        args.head_type == "legacy" or not args.supervise_status
+    ):
+        raise ValueError(
+            "status gradient isolation requires TCN and status supervision"
+        )
+    if args.head_type == "tcn" and args.hidden_features != 128:
+        raise ValueError("tcn requires hidden-features=128")
+
+
 def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     """Validate both manifests before reading model weights, then train one GPU."""
+    validation_control = ValidationControl.from_options(vars(args))
     if args.zero_nt_length_weight != 1.0 and not args.supervise_status:
         raise ValueError("zero-nt length weighting requires status supervision")
     validate_tcn_length_sum_scale(args.tcn_length_sum_scale)
     validate_tcn_length_features(args.tcn_length_features)
-    if args.head_type == "tcn" and args.hidden_features != 128:
-        raise ValueError("tcn requires hidden-features=128")
+    _validate_head_arguments(args)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.run_id):
         raise ValueError("run-id must be one directory name")
     if (
@@ -446,23 +491,6 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             "invalid chunk size, seed, weight decay or resume/initialization"
         )
     config = load_config(args.config)
-    args.head_type = args.head_type or config.training.head_type
-    if args.isolate_status_gradients and (
-        args.head_type != "tcn" or not args.supervise_status
-    ):
-        raise ValueError(
-            "status gradient isolation requires TCN and status supervision"
-        )
-    integral_options = resolve_integral_options(args, config.training)
-    gated = integral_options["length_head_type"] == "gated_rate_integral"
-    if gated and (args.head_type != "tcn" or args.use_timing_reference):
-        raise ValueError("gated_rate_integral requires TCN without timing residual")
-    if integral_options["poly_stride"] != 6:
-        raise ValueError("poly_stride must match supported Bonito v5 stride=6")
-    if args.head_type == "tcn" and args.hidden_features != 128:
-        raise ValueError("tcn requires hidden-features=128")
-    if args.s_local_manifest is not None and not gated:
-        raise ValueError("s-local-manifest requires gated_rate_integral")
     if config.paths.data_root is None or config.paths.work_root is None:
         raise ValueError("Configure data_root/work_root")
     data, work = (
@@ -472,6 +500,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     project = Path(__file__).resolve().parents[3]
     if work.is_relative_to(data) or work.is_relative_to(project):
         raise ValueError("work_root must be external and outside data_root")
+    pod5_root = config.paths.resolve_pod5_root()
     model_value = args.model_dir or config.training.bonito_model
     if model_value is None:
         raise ValueError("configure training.bonito_model or pass --model-dir")
@@ -525,7 +554,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         ):
             raise ValueError("initialization checkpoint must exist inside work_root")
     records = load_training_manifest(manifest)
-    validate_manifest_sources(records, data_root=data)
+    validate_manifest_sources(records, data_root=data, pod5_root=pod5_root)
     if any(
         r.supervision_mode.value != "length_only"
         or r.manifest_version != "construct-nominal-head-poly-v4"
@@ -543,8 +572,72 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         )
     length_digest, sequence_digest = sha256(manifest), sha256(sequence_path)
     sequence_records = load_sequence_manifest(
-        sequence_path, records, source_manifest_sha256=length_digest, data_root=data
+        sequence_path,
+        records,
+        source_manifest_sha256=length_digest,
+        data_root=data,
+        pod5_root=pod5_root,
     )
+    branch = None
+    restore_checkpoint = checkpoint
+    restore_log, restore_result = log, result_dir
+    if args.resume_from is not None:
+        branch = plan_joint_branch(
+            args.resume_from,
+            output_checkpoint=checkpoint,
+            output_log=log,
+            output_result=result_dir,
+            work_root=work,
+            data_root=data,
+            project_root=project,
+        )
+        restore_checkpoint = branch.checkpoint
+        restore_log, restore_result = branch.parent_log, branch.parent_result
+    payload = None
+    if args.resume or branch is not None:
+        # mmap touches metadata only here; no GPU allocation or POD5 signal reads.
+        payload = torch.load(
+            restore_checkpoint, map_location="cpu", mmap=True, weights_only=False
+        )
+        if branch is not None and payload["epoch"] != branch.epoch:
+            raise ValueError("resume-from filename and checkpoint epoch differ")
+
+    configured_speed = config.joint_local_speed_table(manifest, work)
+    saved_joint = payload.get("joint_config") if payload is not None else None
+    if isinstance(saved_joint, dict):
+        args.head_type = args.head_type or saved_joint.get("head_type", "legacy")
+        args.length_head_type = args.length_head_type or saved_joint.get(
+            "length_head_type", "sum_mean_duration"
+        )
+        if not saved_joint.get("s_local_manifest_sha256"):
+            configured_speed = None
+    elif (
+        args.initialize_from is None
+        and not args.use_timing_reference
+        and args.head_type in (None, "tcn")
+        and args.length_head_type in (None, "gated_rate_integral")
+        and (
+            args.s_local_manifest is not None
+            or configured_speed is not None
+            or all(record.s_local is not None for record in records)
+        )
+    ):
+        args.head_type = "tcn"
+        args.length_head_type = "gated_rate_integral"
+
+    args.head_type = args.head_type or config.training.head_type
+    _validate_head_arguments(args)
+    integral_options = resolve_integral_options(args, config.training)
+    gated = integral_options["length_head_type"] == "gated_rate_integral"
+    if gated and (args.head_type != "tcn" or args.use_timing_reference):
+        raise ValueError("gated_rate_integral requires TCN without timing residual")
+    if integral_options["poly_stride"] != 6:
+        raise ValueError("poly_stride must match supported Bonito v5 stride=6")
+    if gated and args.s_local_manifest is None:
+        args.s_local_manifest = configured_speed
+    if args.s_local_manifest is not None and not gated:
+        raise ValueError("s-local-manifest requires gated_rate_integral")
+
     timing_references = None
     local_speeds = None
     local_speed_path = None
@@ -705,6 +798,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             for key, value in vars(args).items()
         },
         **manifest_summary(records, epochs=args.epochs),
+        "pod5_root": str(pod5_root) if pod5_root is not None else None,
         "joint_config": joint_config,
         "input_pipeline": {
             "prefetch_batches": args.prefetch_batches,
@@ -742,28 +836,7 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     learning_rate_changes: list[dict[str, Any]] = []
     status_gradient_changes: list[dict[str, Any]] = []
     zero_nt_length_weight_changes: list[dict[str, Any]] = []
-    branch = None
-    restore_checkpoint = checkpoint
-    restore_log, restore_result = log, result_dir
-    if args.resume_from is not None:
-        branch = plan_joint_branch(
-            args.resume_from,
-            output_checkpoint=checkpoint,
-            output_log=log,
-            output_result=result_dir,
-            work_root=work,
-            data_root=data,
-            project_root=project,
-        )
-        restore_checkpoint = branch.checkpoint
-        restore_log, restore_result = branch.parent_log, branch.parent_result
-    if args.resume or branch is not None:
-        # mmap touches metadata only here; no GPU allocation or POD5 signal reads.
-        payload = torch.load(
-            restore_checkpoint, map_location="cpu", mmap=True, weights_only=False
-        )
-        if branch is not None and payload["epoch"] != branch.epoch:
-            raise ValueError("resume-from filename and checkpoint epoch differ")
+    if payload is not None:
         length_batch_size_changes = _validate_resume_metadata(
             payload,
             log=restore_log,
@@ -791,6 +864,14 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         )
         learning_rate_changes = _resume_learning_rate_changes(
             payload, joint_config, summary["started_utc"]
+        )
+        validation_control = ValidationControl.from_options(
+            vars(args),
+            saved=payload.get("validation_control"),
+            reset_rates=any(
+                payload["joint_config"][key] != joint_config[key]
+                for key in ("head_learning_rate", "encoder_learning_rate")
+            ),
         )
         status_gradient_changes = _resume_status_gradient_changes(
             payload, joint_config, summary["started_utc"]
@@ -839,6 +920,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         frozen_sequence_monitor=frozen_monitor,
         profile_batches=args.profile_batches,
     )
+    if validation_control is not None:
+        summary["validation_control"] = asdict(validation_control)
     print(json.dumps(summary, sort_keys=True), flush=True)
     print(
         (
@@ -1063,6 +1146,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         zero_nt_length_weight_changes=tuple(zero_nt_length_weight_changes),
     )
     criterion = PolyAuxiliaryLoss(weights)
+    completed_epoch = start_epoch
+    stop_reason = "target_epochs_reached"
     for epoch in range(start_epoch + 1, args.epochs + 1):
         length_generators[0].manual_seed(args.random_seed + epoch)
         length_generators[1].manual_seed(args.random_seed + epoch + 1_000_000)
@@ -1098,6 +1183,30 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             cached_sequence=baseline if baseline_only else None,
             timings=timings,
         )
+        rates_used: dict[str, float] = {}
+        validation_event: dict[str, Any] = {}
+        early_stop = False
+        if validation_control is not None:
+            rates_used = {
+                group["group_name"]: float(group["lr"])
+                for group in optimizer.param_groups
+            }
+            previous_scale = validation_control.learning_rate_scale
+            early_stop = validation_control.observe(validation.length_mae_nt)
+            if validation_control.learning_rate_scale < previous_scale:
+                factor = validation_control.learning_rate_scale / previous_scale
+                for group in optimizer.param_groups:
+                    group["lr"] *= factor
+            control_state = asdict(validation_control)
+            validation_event = {
+                "validation_control": control_state,
+                "next_learning_rates": {
+                    group["group_name"]: float(group["lr"])
+                    for group in optimizer.param_groups
+                },
+                "early_stop": early_stop,
+            }
+            context = replace(context, validation_control=control_state)
         with log.open("a") as stream:
             for split_name, metrics, seq in (
                 ("train", training, train_sequence),
@@ -1126,6 +1235,10 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                     row["status_gradient_changes"] = status_gradient_changes
                 if zero_nt_length_weight_changes:
                     row["zero_nt_length_weight_changes"] = zero_nt_length_weight_changes
+                if rates_used:
+                    row["learning_rates"] = rates_used
+                    if split_name == "validation":
+                        row.update(validation_event)
                 if split_name == "train" and profile:
                     row["batch_profile"] = profile
                 stream.write(json.dumps(row) + "\n")
@@ -1150,10 +1263,15 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                     "validation_length_mae_nt": validation.length_mae_nt,
                     **model.length_head_scalars(),
                     **val_sequence,
+                    **validation_event,
                 }
             ),
             flush=True,
         )
+        completed_epoch = epoch
+        if early_stop:
+            stop_reason = "early_stopping"
+            break
     history = [json.loads(line) for line in log.read_text().splitlines()]
     validation_rows = [row for row in history if row["split"] == "validation"]
     best = min(validation_rows, key=lambda row: (row["length_mae_nt"], row["epoch"]))
@@ -1169,6 +1287,11 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                 "checkpoint": str(best_path),
                 "joint_config": best["joint_config"],
                 "loss_config": asdict(weights),
+                **(
+                    {"learning_rates": best["learning_rates"]}
+                    if "learning_rates" in best
+                    else {}
+                ),
             },
             indent=2,
         )
@@ -1203,6 +1326,10 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                     + "\n"
                 )
     summary["finished_utc"] = datetime.now(UTC).isoformat()
+    summary["completed_epoch"] = completed_epoch
+    summary["stop_reason"] = stop_reason
+    if validation_control is not None:
+        summary["validation_control"] = asdict(validation_control)
     summary["stage_seconds"] = timings
     # Preserve the original run's initialization provenance across continuation.
     summary_path = result_dir / "run_summary.json"

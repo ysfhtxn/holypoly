@@ -58,6 +58,7 @@ class CheckpointContext:
     status_gradient_changes: tuple[Mapping[str, Any], ...] = ()
     zero_nt_length_weight_changes: tuple[Mapping[str, Any], ...] = ()
     sequence_batch_size_changes: tuple[Mapping[str, Any], ...] = ()
+    validation_control: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -298,6 +299,8 @@ def save_checkpoint(
         payload["branch_origin"] = dict(context.branch_origin)
     if context.input_pipeline is not None:
         payload["input_pipeline"] = dict(context.input_pipeline)
+    if context.validation_control is not None:
+        payload["validation_control"] = dict(context.validation_control)
     torch.save(payload, temporary_path)
     if archive_path is not None and archive_temporary is not None:
         shutil.copyfile(temporary_path, archive_temporary)
@@ -392,8 +395,9 @@ def load_checkpoint(
     if not path.is_file():
         raise FileNotFoundError(f"checkpoint does not exist: {path}")
     payload = torch.load(path, map_location=device, weights_only=False)
+    saved_joint_config = payload.get("joint_config")
     validate_joint_config(
-        payload.get("joint_config"),
+        saved_joint_config,
         joint_config,
         allow_batch_size_change=allow_batch_size_change,
         allow_sequence_batch_size_change=allow_sequence_batch_size_change,
@@ -481,6 +485,12 @@ def load_checkpoint(
             for group in payload["optimizer_state_dict"]["param_groups"]
         ]:
             raise ValueError("joint optimizer parameter group order differs")
+        # The optimizer checkpoint can carry rates already reduced on a plateau.
+        if all(
+            saved_joint_config[key] == joint_config[key]
+            for key in ("head_learning_rate", "encoder_learning_rate")
+        ):
+            requested_rates.clear()
     model.load_state_dict(payload["model_state_dict"])
     optimizer.load_state_dict(payload["optimizer_state_dict"])
     for group in optimizer.param_groups:

@@ -2,7 +2,8 @@
 
 `holypoly` 从 Oxford Nanopore cDNA 原始信号估计 poly(A/T) 候选区域的长度。
 当前使用 Bonito v5 Transformer。`scripts/run_joint_training.sh` 联合优化长度、弱状态
-和 reference-head 原生 CTC-CRF。常规 v4 默认使用 sum pooling 和 Huber(delta=10 nt)。
+和 reference-head 原生 CTC-CRF。长度使用 Huber(delta=10 nt)，有配套 `s_local`
+的新实验默认使用 TCN 门控积分。
 
 ## 主流程
 

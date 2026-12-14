@@ -173,6 +173,51 @@ def test_v4_no_flank_pipeline_masks_all_location_and_status_labels(
         load_training_manifest(path)
 
 
+def test_v4_assigns_constructs_from_dorado_primary_alignments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only valid Dorado primaries can supply the construct and weak length."""
+    primary = [terminal_alignment(index, 20, suffix="G" * 29) for index in (1, 2, 3)]
+    secondary = terminal_alignment(1, 40)
+    secondary.is_secondary = True
+    supplementary = terminal_alignment(2, 40)
+    supplementary.is_supplementary = True
+    unmapped = terminal_alignment(4, 20)
+    unmapped.is_unmapped = True
+    unmapped.reference_id = -1
+    unmapped.reference_start = -1
+    unmapped.cigar = None
+    invalid_name = terminal_alignment(5, 20)
+    invalid_name.query_name += ":0:1"
+    missing_moves = terminal_alignment(6, 20)
+    missing_moves.set_tag("mv", None)
+    args, _ = quota_setup(
+        tmp_path,
+        monkeypatch,
+        [secondary, supplementary, unmapped, invalid_name, missing_moves, *primary],
+    )
+    args.structure = "head-poly"
+    args.stop_when_full = False
+
+    summary = module.prepare(args)
+
+    output = Path(args.work_root) / args.output_dir
+    with (output / "manifest.tsv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    assert {row["read_id"] for row in rows} == {record.query_name for record in primary}
+    assert {row["reference_name"] for row in rows} == {"2_20A"}
+    assert {row["training_length_nt"] for row in rows} == {"20"}
+    assert {row["construct_assignment_source"] for row in rows} == {
+        module.CONSTRUCT_ASSIGNMENT_SOURCE
+    }
+    assert summary["audit_counts"] == {
+        "selected_length_only": 3,
+        "invalid_dorado_read_id": 1,
+        "unassigned_dorado_construct": 1,
+        "missing_move_tags": 1,
+    }
+
+
 def test_v4_quota_pause_needs_no_flank_and_resumes_after_duplicate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -195,14 +240,7 @@ def test_v4_quota_pause_needs_no_flank_and_resumes_after_duplicate(
 
 def test_default_structure_uses_raw_edge_without_legacy_flank() -> None:
     args = module.build_parser().parse_args(
-        [
-            "--bonito-bam",
-            "unused.bam",
-            "--dorado-bam",
-            "unused.bam",
-            "--pod5-dir",
-            ".",
-        ]
+        ["--dorado-bam", "unused.bam", "--pod5-dir", "."]
     )
     assert args.structure == "head-poly"
     assert args.signal_end_policy is None
@@ -416,7 +454,7 @@ def test_strict_balance_requires_v4_and_both_types(
     structure: str, types: list[str]
 ) -> None:
     args = module.build_parser().parse_args(
-        ["--bonito-bam", "unused.bam", "--dorado-bam", "unused.bam", "--pod5-dir", "."]
+        ["--dorado-bam", "unused.bam", "--pod5-dir", "."]
     )
     args.structure = structure
     args.poly_types = types

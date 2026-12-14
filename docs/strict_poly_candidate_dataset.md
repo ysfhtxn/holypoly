@@ -7,7 +7,7 @@
 联合训练使用 `scripts/run_joint_training.sh --dataset-dir`。
 
 这是独立的探索性入口，不替换现有默认数据流程。`build_strict_poly_from_raw` 从
-Bonito BAM、Dorado BAM、POD5 和参考 FASTA 开始，不要求已有 manifest，不导入旧数据集
+Dorado 比对 BAM（含 moves）、POD5 和参考 FASTA 开始，不要求已有 manifest，不导入旧数据集
 的 read 选择。它复用 head/move/序列元数据工具，在新目录建立新的元数据池、分配
 固定种子的 split，然后进行严格信号筛选，生成本次配套训练表。
 
@@ -24,7 +24,6 @@ export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 STRICT_DATASET="metadata/strict-poly-from-raw-$(date +%Y%m%d-%H%M%S)"
 STRICT_RAW_ARGS=(
   --config configs/local.yaml
-  --bonito-bam basecalls/condition/basecalls.bam
   --dorado-bam dorado_calls/condition/dorado_basecalls.bam
   --pod5-dir pod5/condition
   --reference fixed_len_ref.fa
@@ -51,10 +50,9 @@ src/bonito/.venv/bin/python -u -m holypoly.datasets.build_strict_poly_from_raw \
 缓存，也不在旧目录续跑。修改代码不会改变已经运行中的旧 Python 进程；若旧任务
 仍在当前终端前台，可按 Ctrl+C 停止后再启动新命令，旧输出保留用于排查。
 
-默认每遍最多读 100000 条记录，共 Bonito 一遍、Dorado 两遍：构建关联与 head/move
-元数据，然后在 reference-head 序列扫描时一并收集本次审核池的严格 moves。
-信号阶段直接使用本次内存中的 moves，不再增加第三遍 Dorado 扫描。
-全量时读盘预算为 `Bonito BAM 大小 + 2 × Dorado BAM 大小`；前缀扫描不代表完整数据集。
+默认每遍最多读 100000 条记录，共扫描 Dorado BAM 两遍。首次扫描用于构建关联与
+head/move 元数据。第二次扫描制作 reference-head 序列表，并收集审核池所需的 moves。
+信号阶段直接使用本次收集的 moves。全量 BAM 读取预算为 `2 × Dorado BAM 大小`。
 需全量时显式设置 `--max-records 0 --allow-full-bam-scan` 并重新检查资源计划。
 完整扫描前不得据此自动启动全量任务。
 
@@ -193,7 +191,6 @@ export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 STRICT_DATASET="metadata/strict-poly-final5000-cpu4-$(date +%Y%m%d-%H%M%S)"
 STRICT_RAW_ARGS=(
   --config configs/local.yaml
-  --bonito-bam basecalls/condition/basecalls.bam
   --dorado-bam dorado_calls/condition/dorado_basecalls.bam
   --pod5-dir pod5/condition
   --reference fixed_len_ref.fa

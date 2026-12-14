@@ -13,7 +13,9 @@ import pytest
 
 from holypoly.datasets import build_head_free_platform_qc_from_raw as module
 from holypoly.datasets import build_strict_poly_dataset as engine
+from holypoly.datasets.prepare import CONSTRUCT_ASSIGNMENT_SOURCE
 from holypoly.datasets.prepare_sequence import sha256
+from holypoly.training import evaluate
 from holypoly.training.data import load_training_manifest
 from holypoly.training.sequence_data import load_sequence_manifest
 from tests.isolated.datasets.test_build_strict_poly_dataset import (
@@ -29,28 +31,51 @@ def _read_table(path):
         return list(csv.DictReader(stream, delimiter="\t"))
 
 
-@pytest.mark.parametrize("missing_zero_sequences", [False, True])
-@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize(
+    ("missing_zero_sequences", "workers", "pod5_link"),
+    [
+        (False, 1, None),
+        (True, 1, None),
+        (False, 2, None),
+        (True, 2, None),
+        (False, 1, "directory"),
+        (True, 1, "file"),
+    ],
+)
 def test_raw_build_keeps_whole_intervals_and_metadata_zeros(
-    raw_fixture, monkeypatch, missing_zero_sequences, workers
+    raw_fixture, monkeypatch, missing_zero_sequences, workers, pod5_link
 ):
     old_args, data, work = raw_fixture
     # Start with raw fixtures only; no existing manifest is available.
     assert list(work.iterdir()) == []
+    monkeypatch.delenv("HOLYPOLY_POD5_ROOT", raising=False)
+    if pod5_link is not None:
+        data = data.rename(work / "inputs")
+    pod5_root = None
+    pod5_dir = data
+    pod5_file = data / "synthetic.pod5"
+    if pod5_link is not None:
+        pod5_root = work.parent / "original-pod5"
+        pod5_root.mkdir()
+        pod5_file = pod5_file.rename(pod5_root / pod5_file.name)
+        pod5_dir = data / "pod5"
+        if pod5_link == "directory":
+            pod5_dir.symlink_to(pod5_root, target_is_directory=True)
+        else:
+            pod5_dir.mkdir()
+            (pod5_dir / pod5_file.name).symlink_to(pod5_file)
     args = module.build_parser().parse_args(
         [
             "--data-root",
             str(data),
             "--work-root",
             str(work),
-            "--bonito-bam",
-            str(old_args.bonito_bam),
             "--dorado-bam",
-            str(old_args.dorado_bam),
+            old_args.dorado_bam.name,
             "--pod5-dir",
-            str(data),
+            str(pod5_dir),
             "--reference",
-            str(old_args.reference),
+            old_args.reference.name,
             "--output-dir",
             "metadata/synthetic-head-free-qc",
             "--poly-types",
@@ -72,8 +97,13 @@ def test_raw_build_keeps_whole_intervals_and_metadata_zeros(
             "--run",
         ]
     )
+    if pod5_link == "directory":
+        with pytest.raises(ValueError, match="pod5_dir must exist inside data_root"):
+            module.preflight(args)
+    if pod5_root is not None:
+        monkeypatch.setenv("HOLYPOLY_POD5_ROOT", str(pod5_root))
     if missing_zero_sequences:
-        bam = Path(args.dorado_bam)
+        bam = data / args.dorado_bam
         with pysam.AlignmentFile(bam, "rb") as stream:
             header, records = stream.header, list(stream)
         with pysam.AlignmentFile(bam, "wb", header=header) as stream:
@@ -81,7 +111,8 @@ def test_raw_build_keeps_whole_intervals_and_metadata_zeros(
                 if record.reference_id == 0:
                     record.query_qualities = [0] * record.query_length
                 stream.write(record)
-    before = {path: sha256(path) for path in data.iterdir()}
+    before = {path: sha256(path) for path in data.iterdir() if path.is_file()}
+    before[pod5_file] = sha256(pod5_file)
     original_load = engine._load_signal
     loaded = []
 
@@ -96,6 +127,7 @@ def test_raw_build_keeps_whole_intervals_and_metadata_zeros(
     result = module.run(args)
     assert result["status"] == "complete"
     assert result["workflow"] == module.POLICY.raw_workflow
+    assert result["construct_assignment_source"] == CONSTRUCT_ASSIGNMENT_SOURCE
     assert result["selected_reads"] == 12
     assert result["sequence_reads"] == (6 if missing_zero_sequences else 12)
     assert result["entry_code_sha256"] == sha256(Path(module.__file__))
@@ -124,6 +156,7 @@ def test_raw_build_keeps_whole_intervals_and_metadata_zeros(
         assert row["split"] == parent["split"]
         assert row["training_length_nt"] == parent["nominal_length_nt"]
         assert row["label_source"] == "construct_nominal_weak_supervision"
+        assert row["construct_assignment_source"] == CONSTRUCT_ASSIGNMENT_SOURCE
         assert row["training_interval_policy"] == "full_head_free_raw_edge"
         assert not row["poly_start_sample"] and not row["poly_end_sample"]
         assert not row["poly_is_complete"]
@@ -145,8 +178,13 @@ def test_raw_build_keeps_whole_intervals_and_metadata_zeros(
                 < 600
             )
     records = load_training_manifest(final)
+    assert {record.pod5_path for record in records} == {pod5_file}
     sequence_records = load_sequence_manifest(
-        sequences, records, source_manifest_sha256=sha256(final), data_root=data
+        sequences,
+        records,
+        source_manifest_sha256=sha256(final),
+        data_root=data,
+        pod5_root=pod5_root,
     )
     positive_ids = {r.read_id for r in records if r.training_length_nt > 0}
     assert positive_ids <= {r.read_id for r in sequence_records}
@@ -186,6 +224,29 @@ def test_raw_build_keeps_whole_intervals_and_metadata_zeros(
     assert str(final) in completed.stdout
     assert '"head_type": "tcn"' in completed.stdout
     assert not (work / "models/synthetic-full-head-free").exists()
+    if pod5_root is not None:
+        checkpoint = work / "synthetic-checkpoint.pt"
+        checkpoint.touch()
+        arguments = evaluate.build_parser().parse_args(
+            [
+                "--config",
+                str(config),
+                "--manifest",
+                str(final),
+                "--checkpoint",
+                str(checkpoint),
+                "--output-dir",
+                "results/test-plan",
+                "--dry-run",
+            ]
+        )
+        plan = evaluate.run(arguments)
+        assert plan["selected_reads"] == 4
+        assert plan["pod5_root"] == str(pod5_root)
+        assert not (work / "results/test-plan").exists()
+        monkeypatch.delenv("HOLYPOLY_POD5_ROOT")
+        with pytest.raises(ValueError, match="POD5 path is outside data_root"):
+            evaluate.run(arguments)
     saved = final.read_bytes()
     final.write_bytes(saved + b"\n")
     rejected = subprocess.run(command, env=environment, capture_output=True, text=True)

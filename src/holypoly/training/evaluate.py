@@ -20,7 +20,7 @@ import toml
 import torch
 from tqdm import tqdm
 
-from holypoly.core.config import load_config
+from holypoly.core.config import is_allowed_pod5_path, load_config
 from holypoly.datasets.prepare_sequence import sha256
 from holypoly.inference.timing_reference import WHOLE_READ_TIMING_SCHEMA
 from holypoly.models.model import (
@@ -397,6 +397,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         ),
     )
     paths = resolve_training_paths(config)
+    pod5_root = config.paths.resolve_pod5_root()
     if not paths.checkpoint_path.is_file():
         raise FileNotFoundError(paths.checkpoint_path)
     output_dir = (paths.work_root / args.output_dir).resolve()
@@ -423,8 +424,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if not selected:
         raise ValueError(f"manifest contains no {args.split} reads")
     for record in selected:
-        if not record.pod5_path.resolve().is_relative_to(paths.data_root):
-            raise ValueError(f"POD5 path is outside data_root: {record.pod5_path}")
+        if not is_allowed_pod5_path(
+            record.pod5_path.resolve(), paths.data_root, pod5_root
+        ):
+            raise ValueError(
+                f"POD5 path is outside data_root and pod5_root: {record.pod5_path}"
+            )
     summary: dict[str, Any] = {
         "split": args.split,
         "split_total_reads": split_total,
@@ -432,6 +437,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "partial_evaluation": len(selected) < split_total,
         "batch_size": args.batch_size,
         "pod5_files": len({r.pod5_path for r in selected}),
+        "pod5_root": str(pod5_root) if pod5_root is not None else None,
         "raw_samples_to_read": sum(r.raw_signal_length for r in selected),
         "approx_float32_gib": sum(r.raw_signal_length * 4 for r in selected) / 1024**3,
         "checkpoint_bytes": paths.checkpoint_path.stat().st_size,
@@ -486,7 +492,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     speed_path = getattr(args, "s_local_manifest", None)
     saved_speed = payload.get("joint_config") or {}
     if gated and saved_speed.get("s_local_manifest_sha256") and speed_path is None:
-        raise ValueError("checkpoint requires its matching --s-local-manifest")
+        speed_path = config.joint_local_speed_table(
+            paths.manifest_path, paths.work_root
+        )
+        if speed_path is None:
+            raise ValueError("checkpoint requires its matching --s-local-manifest")
     if speed_path is not None:
         if not gated:
             raise ValueError("s-local-manifest requires gated_rate_integral")

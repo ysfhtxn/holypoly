@@ -11,6 +11,7 @@ import torch
 from torch import Tensor
 from torch.utils.data import Dataset
 
+from holypoly.core.config import is_allowed_pod5_path
 from holypoly.datasets.prepare_sequence import BOUNDARY_SOURCE, LABEL_SOURCE, VERSION
 from holypoly.training.data import ManifestSplit, PolyTrainingRecord, SignalReader
 
@@ -45,6 +46,7 @@ def load_sequence_manifest(
     *,
     source_manifest_sha256: str,
     data_root: Path,
+    pod5_root: Path | None = None,
 ) -> tuple[SequenceRecord, ...]:
     """Enforce read identity, split, provenance and disjoint head/Poly intervals."""
     by_id = {row.read_id: row for row in length_records}
@@ -89,7 +91,7 @@ def load_sequence_manifest(
         path_value = Path(row["pod5_path"]).expanduser().resolve()
         if (
             path_value != source.pod5_path.resolve()
-            or not path_value.is_relative_to(data_root)
+            or not is_allowed_pod5_path(path_value, data_root, pod5_root)
             or not path_value.is_file()
             or row["split"] != source.split.value
             or row["orientation"] != source.orientation

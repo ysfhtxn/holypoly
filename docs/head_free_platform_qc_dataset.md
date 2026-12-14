@@ -76,6 +76,19 @@ head/move 边界仍是暂定边界；本方法没有确认分子完整性，也�
 ## 从原始数据制作
 
 在项目根目录运行，输入相对配置的 data_root，输出相对 work_root。
+如果 BAM 和 FASTA 放在工作盘的独立输入目录，POD5 可以用目录软链接接入。
+将该输入目录设为 `HOLYPOLY_DATA_ROOT`，并把原盘 POD5 目录设为
+`HOLYPOLY_POD5_ROOT`（也可配置 `paths.pod5_root`）。
+
+```bash
+export HOLYPOLY_POD5_ROOT=/path/to/raw/pod5_pass
+ln -sT -- "$HOLYPOLY_POD5_ROOT" "$HOLYPOLY_DATA_ROOT/pod5"
+```
+
+链接路径需尚不存在。下方示例改用 `--pod5-dir pod5`，BAM 和参考仍相对
+`HOLYPOLY_DATA_ROOT`。新 manifest 记录解析后的 POD5 路径，联合训练和评估使用同一
+`HOLYPOLY_POD5_ROOT`。也可在输入目录下用同名软链接逐个接入需要的 POD5。
+
 下面为最终 5000 条/长度/方向的示例；7 个长度、仅 polyA 时共 35000 条，
 每组 train/validation/test 为 4000/500/500。请填写实际 condition 路径。
 
@@ -84,7 +97,6 @@ export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 QC_DATASET="metadata/head-free-platform-qc-final5000-$(date +%Y%m%d-%H%M%S)"
 QC_ARGS=(
   --config configs/local.yaml
-  --bonito-bam basecalls/condition/basecalls.bam
   --dorado-bam dorado_calls/condition/dorado_basecalls.bam
   --pod5-dir pod5/condition
   --reference fixed_len_ref.fa
@@ -111,7 +123,8 @@ src/bonito/.venv/bin/python -u -m holypoly.datasets.build_head_free_platform_qc_
   "${QC_ARGS[@]}" --run
 ```
 
-全扫描为 Bonito 一遍、Dorado 两遍；moves 在本次序列扫描时同步收集。
+Dorado BAM 的首次扫描根据主比对分配构建并定位 head，第二次制作序列表并同步收集
+moves。信号 QC 使用本次收集的 moves。
 主进程顺序读 POD5，CPU 子进程仅计算，按审核顺序汇总，满组跳过且全部分层足额后早停。
 固定种子在 QC 前建立 split，之后不迁移 read；0 nt 按请求方向分别计数。
 `--max-signal-reads` 不包含元数据直接接受的 0 nt；内存为元数据映射加 O(workers) 条检测数组。

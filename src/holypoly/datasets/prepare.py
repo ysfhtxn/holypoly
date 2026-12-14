@@ -1,4 +1,4 @@
-"""Build balanced weak-label manifests from Bonito, Dorado moves and POD5.
+"""Build balanced weak-label manifests from Dorado alignments, moves and POD5.
 
 Run in the Bonito environment: python -m holypoly.datasets.prepare --help.
 No signal copies or model weights are needed: training reads the POD5 chunks.
@@ -15,40 +15,45 @@ import random
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from holypoly.core.config import load_config
+import numpy as np
+from numpy.typing import NDArray
+
+from holypoly.core.config import is_allowed_pod5_path, load_config
 from holypoly.datasets.length_groups import parse_nominal_length_nt
 from holypoly.datasets.signal_metadata import signal_lengths_agree
 
 VERSION = "construct-nominal-head-excluded-v3"
 HEAD_POLY_VERSION = "construct-nominal-head-poly-v4"
+CONSTRUCT_ASSIGNMENT_SOURCE = "dorado_primary_alignment"
+POD5_METADATA_BATCH_SIZE = 256
 FIELDS = (  # noqa: SIM905 -- Compact declaration of a wide scientific table.
     "manifest_version read_id pod5_path bam_path pod5_file_id split orientation "
     "raw_signal_length chunk_start_sample chunk_end_sample poly_start_sample "
     "poly_end_sample poly_type training_length_nt true_length_nt nominal_length_nt "
     "observed_sequence_length_nt label_status poly_is_complete failure_reason "
     "label_source flank_source flank_status selection_reason reference_name "
+    "construct_assignment_source "
     "head_end_base flank_start_base move_stride trim_start_samples "
     "supervision_mode candidate_start_sample candidate_end_sample "
     "dorado_signal_samples model_input_samples head_excluded head_boundary_sample"
 ).split()
 
 
-def read_uuid(name: str) -> str:
-    """Restore UUID from Bonito's UUID:chunk_index:chunk_count read names."""
-    parts = name.split(":")
-    if len(parts) != 1 and (
-        len(parts) != 3 or not all(part.isdigit() for part in parts[1:])
-    ):
-        raise ValueError("unexpected Bonito read name")
-    return str(UUID(parts[0]))
+def _is_read_uuid(name: str) -> bool:
+    """Check that a BAM read name can match a canonical POD5 read ID."""
+    try:
+        return str(UUID(name)) == name
+    except ValueError:
+        return False
 
 
 def load_heads(path: Path) -> dict[str, str]:
@@ -107,44 +112,22 @@ def bam_records(
                 continue
             if limit:
                 bar.update(1)
-            else:
+            elif count == 1 or count % 1000 == 0:
                 # BAM tell() is a BGZF virtual offset: high bits are file bytes.
                 offset = min(bam.tell() >> 16, total)
+                bar.set_postfix(records=count, refresh=False)
                 bar.update(max(0, offset - bar.n))
-                if count == 1 or count % 1000 == 0:
-                    bar.set_postfix(records=count, refresh=False)
             yield record
         if not limit:
             bar.set_postfix(records=count, refresh=False)
             bar.update(total - bar.n)
 
 
-def construct_assignments(
-    path: Path, heads: dict[str, str], limit: int, *, progress: bool = True
-) -> tuple[dict[str, str], set[str], Counter[str]]:
-    """Link UUID to construct, excluding inconsistent chunk assignments."""
-    assigned: dict[str, str] = {}
-    conflicts: set[str] = set()
-    counts: Counter[str] = Counter()
-    for record in bam_records(
-        path, limit, desc="1/3 Bonito constructs", progress=progress
-    ):
-        counts["bonito_records"] += 1
-        if record.is_secondary or record.is_supplementary:
-            continue
-        read_id = read_uuid(record.query_name)
-        reference = record.reference_name or ""
-        if read_id in assigned and assigned[read_id] != reference:
-            conflicts.add(read_id)
-        assigned[read_id] = reference
-    return assigned, conflicts, counts
-
-
 def head_boundary(record: Any, head: str, anchor_bases: int, error_rate: float) -> int:
     """Find head end in BAM SEQ coordinates, checking its terminal alignment.
 
     BAM SEQ is reference-oriented even for reverse alignments. Coordinates here
-    are 0-based bases; reverse-to-signal conversion happens only in move_bounds.
+    are 0-based bases; the move table handles conversion to signal coordinates.
     """
     if record.is_unmapped or record.reference_end != len(head):
         raise ValueError("head_end_not_covered")
@@ -231,41 +214,64 @@ def flank_boundary(
     return hits[0]
 
 
-def move_bounds(record: Any, start_base: int, end_base: int) -> tuple[int, int]:
-    """Map a base interval to untrimmed raw samples [start, end).
+@dataclass(frozen=True, slots=True)
+class MoveTable:
+    """Validated Dorado base boundaries in untrimmed acquisition samples.
 
-    mv is int8: first element is stride; remaining nonnegative counts are moves
-    in acquisition order. A reverse BAM SEQ interval must be reversed first.
-    Multiple bases in one move block share a provisional sample coordinate.
+    The int64 array has one position per called base plus the exclusive end.
+    Bases in the same move block share a sample coordinate.
     """
-    if record.has_tag("pi") or (record.has_tag("dx") and record.get_tag("dx") != 0):
-        raise ValueError("split_or_duplex_read_not_supported")
-    if not all(record.has_tag(tag) for tag in ("mv", "ts", "ns")):
-        raise ValueError("missing_move_tags")
-    moves = list(record.get_tag("mv"))
-    stride = int(moves[0]) if moves else 0
-    trim = int(record.get_tag("ts"))
-    samples = int(record.get_tag("ns"))
-    if stride <= 0 or trim < 0 or any(move < 0 for move in moves[1:]):
-        raise ValueError("invalid_move_table")
-    positions = [
-        trim + block * stride
-        for block, move in enumerate(moves[1:])
-        for _ in range(move)
-    ]
-    if len(positions) != record.query_length or not positions:
-        raise ValueError("move_sequence_length_mismatch")
-    if (
-        positions[-1] >= samples
-        or trim + (len(moves) - 1) * stride > samples + stride - 1
-    ):
-        raise ValueError("moves_outside_raw_signal")
-    if record.is_reverse:
-        start_base, end_base = len(positions) - end_base, len(positions) - start_base
-    if not 0 <= start_base <= end_base <= len(positions):
-        raise ValueError("base_bounds_outside_moves")
-    positions.append(min(samples, trim + (len(moves) - 1) * stride))
-    return positions[start_base], positions[end_base]
+
+    positions: NDArray[np.int64]
+    stride: int
+    trim: int
+    samples: int
+    reverse: bool
+
+    @classmethod
+    def from_record(cls, record: Any) -> MoveTable:
+        """Decode stride and nonnegative acquisition-order move counts once."""
+        if record.has_tag("pi") or (record.has_tag("dx") and record.get_tag("dx") != 0):
+            raise ValueError("split_or_duplex_read_not_supported")
+        if not all(record.has_tag(tag) for tag in ("mv", "ts", "ns")):
+            raise ValueError("missing_move_tags")
+        moves = np.asarray(record.get_tag("mv"))
+        if moves.ndim != 1 or moves.dtype.kind not in "iu":
+            raise ValueError("invalid_move_table")
+        stride = int(moves[0]) if moves.size else 0
+        trim = int(record.get_tag("ts"))
+        samples = int(record.get_tag("ns"))
+        counts = moves[1:]
+        if stride <= 0 or trim < 0 or np.any(counts < 0):
+            raise ValueError("invalid_move_table")
+        base_count = int(record.query_length)
+        if not base_count or counts.sum(dtype=np.int64) != base_count:
+            raise ValueError("move_sequence_length_mismatch")
+        blocks = np.flatnonzero(counts)
+        table_end = trim + len(counts) * stride
+        if (
+            trim + int(blocks[-1]) * stride >= samples
+            or table_end > samples + stride - 1
+        ):
+            raise ValueError("moves_outside_raw_signal")
+        positions = np.empty(base_count + 1, dtype=np.int64)
+        positions[:-1] = trim + np.repeat(blocks, counts[blocks]) * stride
+        positions[-1] = min(samples, table_end)
+        return cls(positions, stride, trim, samples, bool(record.is_reverse))
+
+    def bounds(self, start_base: int, end_base: int) -> tuple[int, int]:
+        """Map a 0-based BAM SEQ interval to acquisition samples [start, end)."""
+        base_count = len(self.positions) - 1
+        if self.reverse:
+            start_base, end_base = base_count - end_base, base_count - start_base
+        if not 0 <= start_base <= end_base <= base_count:
+            raise ValueError("base_bounds_outside_moves")
+        return int(self.positions[start_base]), int(self.positions[end_base])
+
+
+def move_bounds(record: Any, start_base: int, end_base: int) -> tuple[int, int]:
+    """Map a base interval to untrimmed raw samples [start, end)."""
+    return MoveTable.from_record(record).bounds(start_base, end_base)
 
 
 def length_only_row(row: dict[str, Any], reason: str) -> None:
@@ -294,17 +300,17 @@ def head_free_bounds(
     """
     if not 0 < head_end_base < record.query_length:
         raise ValueError("no_post_head_signal")
-    start, end = move_bounds(record, head_end_base, record.query_length)
-    adjacent_start, adjacent_end = move_bounds(
-        record,
-        head_end_base if record.is_reverse else head_end_base - 1,
-        head_end_base + 1 if record.is_reverse else head_end_base,
+    moves = MoveTable.from_record(record)
+    start, end = moves.bounds(head_end_base, record.query_length)
+    adjacent_start, adjacent_end = moves.bounds(
+        head_end_base if moves.reverse else head_end_base - 1,
+        head_end_base + 1 if moves.reverse else head_end_base,
     )
     if adjacent_start == adjacent_end:
         raise ValueError("head_downstream_share_move_block")
     if not 0 < end - start <= model_input_samples:
         raise ValueError("head_free_signal_empty_or_exceeds_chunk")
-    return start, end, end if record.is_reverse else start
+    return start, end, end if moves.reverse else start
 
 
 def head_poly_bounds(
@@ -320,16 +326,32 @@ def head_poly_bounds(
     adapter/noise; completeness and Poly endpoint remain unknown. A head-only
     read is usable only if real signal remains on the candidate side.
     """
-    boundary, _ = move_bounds(record, head_end_base, head_end_base)
-    if head_end_base < record.query_length:
-        adjacent_start, adjacent_end = move_bounds(
-            record,
-            head_end_base if record.is_reverse else head_end_base - 1,
-            head_end_base + 1 if record.is_reverse else head_end_base,
+    return _head_poly_bounds(
+        MoveTable.from_record(record),
+        head_end_base,
+        raw_length,
+        model_input_samples,
+        min_candidate_samples,
+    )
+
+
+def _head_poly_bounds(
+    moves: MoveTable,
+    head_end_base: int,
+    raw_length: int,
+    model_input_samples: int,
+    min_candidate_samples: int,
+) -> tuple[int, int, int]:
+    """Find raw-edge bounds from an already validated move table."""
+    boundary, _ = moves.bounds(head_end_base, head_end_base)
+    if head_end_base < len(moves.positions) - 1:
+        adjacent_start, adjacent_end = moves.bounds(
+            head_end_base if moves.reverse else head_end_base - 1,
+            head_end_base + 1 if moves.reverse else head_end_base,
         )
         if adjacent_start == adjacent_end:
             raise ValueError("head_downstream_share_move_block")
-    start, end = (0, boundary) if record.is_reverse else (boundary, raw_length)
+    start, end = (0, boundary) if moves.reverse else (boundary, raw_length)
     if not 0 <= start < end <= raw_length:
         raise ValueError("no_real_post_head_signal")
     if end - start < min_candidate_samples:
@@ -466,7 +488,7 @@ def _metadata_quotas_met(
 
 
 def write_table(
-    path: Path, rows: Sequence[dict[str, Any]], fields: Sequence[str]
+    path: Path, rows: Iterable[dict[str, Any]], fields: Sequence[str]
 ) -> None:
     """Write metadata only; never write sequencing inputs or signal arrays."""
     with path.open("w", encoding="utf-8", newline="") as handle:
@@ -477,19 +499,144 @@ def write_table(
 
 def write_audit(output: Path, assigned: dict[str, str], audit: dict[str, str]) -> None:
     """Keep UUID-to-length links and rejection reasons even when QC fails."""
+    lengths = {name: parse_nominal_length_nt(name) for name in set(assigned.values())}
     write_table(
         output / "audit.tsv",
-        [
+        (
             {
                 "read_id": read_id,
                 "reference_name": name,
-                "nominal_length_nt": parse_nominal_length_nt(name),
+                "nominal_length_nt": lengths[name],
                 "status": audit[read_id],
             }
             for read_id, name in sorted(assigned.items())
-        ],
+        ),
         ("read_id", "reference_name", "nominal_length_nt", "status"),
     )
+
+
+@dataclass(frozen=True)
+class _MetadataCandidate:
+    """A BAM candidate awaiting its POD5 sample count."""
+
+    record: Any
+    read_id: str
+    reference_name: str
+    nominal_length_nt: int
+    head_end_base: int
+    flank_start_base: int | None
+    boundary_reason: str
+    chunk_bounds: tuple[int, int, int]
+    poly_bounds: tuple[int, int]
+    pod5_filename: str
+    pod5_path: Path
+
+
+def _pod5_sample_counts(reader: Any, read_ids: list[str]) -> dict[str, int | str]:
+    """Look up sample counts or rejection reasons without decoding POD5 signals."""
+    counts: dict[str, int | str] = {}
+    try:
+        for read in reader.reads(selection=read_ids, missing_ok=True):
+            read_id = str(read.read_id)
+            counts[read_id] = (
+                "missing_or_duplicate_pod5_read"
+                if read_id in counts
+                else int(read.num_samples)
+            )
+    except ValueError as error:
+        if len(read_ids) == 1:
+            return {read_ids[0]: str(error)}
+        # Retry individually to attribute a failed batch to the affected read.
+        counts.clear()
+        for read_id in read_ids:
+            counts.update(_pod5_sample_counts(reader, [read_id]))
+    return counts
+
+
+def _manifest_row(
+    candidate: _MetadataCandidate,
+    raw_length: int,
+    dorado: Path,
+    *,
+    head_poly: bool,
+    model_input_samples: int,
+    min_candidate_samples: int,
+) -> dict[str, Any]:
+    """Finish a manifest row with 0-based, half-open POD5 sample coordinates."""
+    record = candidate.record
+    nominal = candidate.nominal_length_nt
+    candidate_start, candidate_end, head_boundary_sample = candidate.chunk_bounds
+    poly_start, poly_end = candidate.poly_bounds
+    if head_poly:
+        moves = MoveTable.from_record(record)
+        candidate_start, candidate_end, head_boundary_sample = _head_poly_bounds(
+            moves,
+            candidate.head_end_base,
+            raw_length,
+            model_input_samples,
+            min_candidate_samples,
+        )
+        dorado_samples, move_stride, trim = moves.samples, moves.stride, moves.trim
+    else:
+        dorado_samples = int(record.get_tag("ns"))
+        move_stride = int(record.get_tag("mv")[0])
+        trim = int(record.get_tag("ts"))
+    # Dorado may omit a terminal fractional move block. Coordinates still refer
+    # to the original signal; never tolerate a full block.
+    if not signal_lengths_agree(raw_length, dorado_samples, move_stride):
+        raise ValueError("pod5_dorado_signal_length_mismatch")
+    row: dict[str, Any] = {
+        "manifest_version": HEAD_POLY_VERSION if head_poly else VERSION,
+        "read_id": candidate.read_id,
+        "pod5_path": str(candidate.pod5_path),
+        "bam_path": str(dorado),
+        "pod5_file_id": candidate.pod5_filename,
+        "split": "",
+        "orientation": "reverse" if record.is_reverse else "forward",
+        "raw_signal_length": raw_length,
+        "chunk_start_sample": candidate_start,
+        "chunk_end_sample": candidate_end,
+        "poly_start_sample": poly_start if nominal else "",
+        "poly_end_sample": poly_end if nominal else "",
+        "poly_type": ("polyT" if record.is_reverse else "polyA") if nominal else "none",
+        "training_length_nt": nominal,
+        "true_length_nt": nominal,
+        "nominal_length_nt": nominal,
+        "observed_sequence_length_nt": (
+            candidate.flank_start_base - candidate.head_end_base
+            if candidate.flank_start_base is not None
+            else ""
+        ),
+        "label_status": "poly_present" if nominal else "zero_nt",
+        "poly_is_complete": "true",
+        "failure_reason": "",
+        "label_source": "construct_nominal_weak_supervision",
+        "flank_source": "0A_downstream_consensus_cross_length_checked",
+        "flank_status": "provisional_both_anchors",
+        "selection_reason": "",
+        "reference_name": candidate.reference_name,
+        "construct_assignment_source": CONSTRUCT_ASSIGNMENT_SOURCE,
+        "head_end_base": candidate.head_end_base,
+        "flank_start_base": candidate.flank_start_base,
+        "move_stride": move_stride,
+        "trim_start_samples": trim,
+        "supervision_mode": "full",
+        "candidate_start_sample": candidate_start,
+        "candidate_end_sample": candidate_end,
+        "dorado_signal_samples": dorado_samples,
+        "model_input_samples": model_input_samples,
+        "head_excluded": "true",
+        "head_boundary_sample": head_boundary_sample,
+    }
+    if head_poly:
+        length_only_row(row, "not_applicable_head_poly")
+        row.update(
+            flank_status="not_applicable_no_flank",
+            flank_source="not_applicable_no_flank",
+        )
+    elif candidate.flank_start_base is None:
+        length_only_row(row, candidate.boundary_reason)
+    return row
 
 
 def prepare(args: argparse.Namespace) -> dict[str, Any]:
@@ -534,13 +681,19 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         raise FileExistsError(f"output already exists: {output}")
     if not data_root.is_dir() or not work_root.is_dir():
         raise FileNotFoundError("configured data_root/work_root does not exist")
-    bonito = (data_root / args.bonito_bam).resolve()
+    pod5_root = config.paths.resolve_pod5_root()
     dorado = (data_root / args.dorado_bam).resolve()
     reference = (data_root / args.reference).resolve()
     pod5_dir = (data_root / args.pod5_dir).resolve()
-    for path in (bonito, dorado, reference, pod5_dir):
+    for path in (dorado, reference):
         if not path.is_relative_to(data_root) or not path.exists():
             raise ValueError(f"input must exist inside data_root: {path}")
+    if not pod5_dir.is_dir() or not is_allowed_pod5_path(
+        pod5_dir, data_root, pod5_root
+    ):
+        raise ValueError(
+            f"pod5-dir must exist inside data_root or pod5_root: {pod5_dir}"
+        )
     if args.chunk_size_samples < 12 or args.chunk_size_samples % 12:
         raise ValueError("chunk_size_samples must be positive and divisible by 12")
     if args.max_records < 0 or args.per_group < 3 or args.min_flank_reads < 2:
@@ -566,12 +719,10 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     if not 0.5 <= args.min_poly_fraction <= 1 or args.seed < 0:
         raise ValueError("invalid Poly fraction or seed")
     dorado_passes = 1 if head_poly else 2
-    full_scan_gib = (
-        bonito.stat().st_size + dorado_passes * dorado.stat().st_size
-    ) / 1024**3
+    full_scan_gib = dorado_passes * dorado.stat().st_size / 1024**3
     print(
         f"CPU metadata preparation; {args.max_records or 'all'} records per pass. "
-        f"Bonito once, Dorado {dorado_passes} pass(es); "
+        f"Dorado {dorado_passes} pass(es); "
         f"full BAM scan <= {full_scan_gib:.2f} GiB. "
         "POD5 metadata only, no signal copies/GPU. Full HDD runs may take "
         "minutes to hours; audit output may reach hundreds of MB per million "
@@ -580,15 +731,14 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         flush=True,
     )
     heads = load_heads(reference)
+    lengths = {name: parse_nominal_length_nt(name) for name in heads}
     positive_lengths = {
-        length
-        for name in heads
-        if (length := parse_nominal_length_nt(name)) is not None and length > 0
+        length for length in lengths.values() if length is not None and length > 0
     }
     target_groups = {
         (length, kind) for length in positive_lengths for kind in args.poly_types
     }
-    if any(parse_nominal_length_nt(name) == 0 for name in heads):
+    if 0 in lengths.values():
         if strict_balance:
             target_groups.update({(0, "none:forward"), (0, "none:reverse")})
         else:
@@ -606,21 +756,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             file=sys.stderr,
             flush=True,
         )
-    assigned, conflicts, counts = construct_assignments(
-        bonito, heads, args.max_records, progress=not args.no_progress
-    )
-    excluded_assigned = len(assigned.keys() & excluded_ids)
-    for read_id in excluded_ids:
-        assigned.pop(read_id, None)
-    conflicts.difference_update(excluded_ids)
     output.mkdir(parents=True)
-    audit = {
-        read_id: "conflicting_bonito_constructs"
-        if read_id in conflicts
-        else "not_seen_in_dorado_scan"
-        for read_id in assigned
-    }
-    write_audit(output, assigned, audit)
     candidates = []
     candidate_ids: set[str] = set()
     if not head_poly:
@@ -628,22 +764,20 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             bam_records(
                 dorado,
                 args.max_records,
-                desc="2/3 Dorado flank candidates",
+                desc="1/2 Dorado flank candidates",
                 progress=not args.no_progress,
             )
         ) as records:
             for record in records:
                 if record.is_secondary or record.is_supplementary:
                     continue
-                read_id = record.query_name
-                name = assigned.get(read_id)
+                read_id = record.query_name or ""
+                name = record.reference_name or ""
                 if (
-                    name is None
-                    or read_id in conflicts
+                    read_id in excluded_ids
                     or read_id in candidate_ids
-                    or name not in heads
-                    or parse_nominal_length_nt(name) != 0
-                    or record.reference_name != name
+                    or lengths.get(name) != 0
+                    or not _is_read_uuid(read_id)
                 ):
                     continue
                 try:
@@ -678,31 +812,117 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     quota_resumptions = 0
     metadata_records = 0
     metadata_skipped = 0
-    seen: set[str] = set()
+    assigned: dict[str, str] = {}
+    audit: dict[str, str] = {}
+    counts: Counter[str] = Counter()
+    matched_exclusions: set[str] = set()
+    pending: list[_MetadataCandidate] = []
+    batch_pod5_paths: dict[str, Path] = {}
+
+    def metadata_batch_limit() -> int:
+        """Cap lookahead at the earliest point the current quotas could fill."""
+        if not args.stop_when_full or not target_groups:
+            return POD5_METADATA_BATCH_SIZE
+        per_group = int(args.per_group)
+        remaining = sum(
+            max(0, per_group - group_counts[group]) for group in target_groups
+        )
+        return max(1, min(POD5_METADATA_BATCH_SIZE, remaining))
+
     with ExitStack() as stack:
         readers: dict[Path, Any] = {}
+
+        def flush_pending() -> None:
+            """Fetch counts per POD5 file, then apply decisions in BAM order."""
+            nonlocal metadata_paused, quota_reached
+            if not pending:
+                return
+            requests: dict[Path, list[str]] = defaultdict(list)
+            for candidate in pending:
+                requests[candidate.pod5_path].append(candidate.read_id)
+            sample_counts: dict[Path, dict[str, int | str]] = {}
+            for path, read_ids in requests.items():
+                try:
+                    if path not in readers:
+                        readers[path] = stack.enter_context(Reader(path))
+                    sample_counts[path] = _pod5_sample_counts(readers[path], read_ids)
+                except ValueError as error:
+                    sample_counts[path] = dict.fromkeys(read_ids, str(error))
+            for candidate in pending:
+                read_id = candidate.read_id
+                raw_length = sample_counts[candidate.pod5_path].get(
+                    read_id, "missing_or_duplicate_pod5_read"
+                )
+                if isinstance(raw_length, str):
+                    audit[read_id] = raw_length
+                    continue
+                try:
+                    row = _manifest_row(
+                        candidate,
+                        raw_length,
+                        dorado,
+                        head_poly=head_poly,
+                        model_input_samples=args.chunk_size_samples,
+                        min_candidate_samples=args.min_candidate_samples,
+                    )
+                except ValueError as error:
+                    audit[read_id] = str(error)
+                    continue
+                rows[read_id] = row
+                group_counts[
+                    _sampling_group(row, split_zero_orientation=strict_balance)
+                ] += 1
+                if (
+                    candidate.nominal_length_nt > 0
+                    and row["supervision_mode"] == "full"
+                ):
+                    cross_lengths[candidate.nominal_length_nt] += 1
+                audit[read_id] = "eligible"
+            pending.clear()
+            batch_pod5_paths.clear()
+            if args.stop_when_full and _metadata_quotas_met(
+                group_counts,
+                target_groups,
+                args.per_group,
+                cross_lengths,
+                args.min_flank_reads,
+                require_flank=not head_poly,
+            ):
+                metadata_paused = True
+                quota_reached = True
+                print(
+                    "All requested quotas and quality checks satisfied; pausing "
+                    "boundary/POD5 metadata collection. Continuing lightweight "
+                    "UUID validation to the scan limit/EOF.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
         records = stack.enter_context(
             closing(
                 bam_records(
                     dorado,
                     args.max_records,
                     desc=(
-                        "2/2 Dorado head / POD5 metadata"
+                        "Dorado head / POD5 metadata"
                         if head_poly
-                        else "3/3 Dorado boundaries / POD5 metadata"
+                        else "2/2 Dorado boundaries / POD5 metadata"
                     ),
                     progress=not args.no_progress,
                 )
             )
         )
+        batch_limit = metadata_batch_limit()
         for record in records:
             counts["dorado_records"] += 1
             if record.is_secondary or record.is_supplementary:
                 continue
-            read_id = record.query_name
-            if read_id not in assigned or read_id in conflicts:
+            read_id = record.query_name or ""
+            if read_id in excluded_ids:
+                matched_exclusions.add(read_id)
                 continue
-            if read_id in seen:
+            if read_id in assigned:
+                flush_pending()
                 removed = rows.pop(read_id, None)
                 if removed is not None:
                     group = _sampling_group(
@@ -736,20 +956,21 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
                         file=sys.stderr,
                         flush=True,
                     )
+                batch_limit = metadata_batch_limit()
                 continue
-            seen.add(read_id)
+            name = record.reference_name or ""
+            assigned[read_id] = name
             if metadata_paused:
                 audit[read_id] = "not_evaluated_quota_met"
                 metadata_skipped += 1
                 continue
             metadata_records += 1
-            name = assigned[read_id]
-            nominal = parse_nominal_length_nt(name)
+            nominal = lengths.get(name)
             try:
-                if name not in heads or nominal is None:
-                    raise ValueError("unassigned_bonito_construct")
-                if record.reference_name != name:
-                    raise ValueError("bonito_dorado_construct_disagreement")
+                if not _is_read_uuid(read_id):
+                    raise ValueError("invalid_dorado_read_id")
+                if record.is_unmapped or nominal is None:
+                    raise ValueError("unassigned_dorado_construct")
                 requested_type = "polyT" if record.is_reverse else "polyA"
                 if head_poly and requested_type not in args.poly_types:
                     raise ValueError(
@@ -792,114 +1013,38 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
                 if not record.has_tag("fn"):
                     raise ValueError("missing_pod5_filename")
                 filename = str(record.get_tag("fn"))
-                pod5_path = (pod5_dir / filename).resolve()
-                if Path(filename).name != filename or not pod5_path.is_relative_to(
-                    pod5_dir
-                ):
-                    raise ValueError("invalid_pod5_filename")
-                if not pod5_path.is_file():
-                    raise ValueError("missing_pod5_file")
-                if pod5_path not in readers:
-                    readers[pod5_path] = stack.enter_context(Reader(pod5_path))
-                matches = list(
-                    readers[pod5_path].reads(selection=[read_id], missing_ok=True)
-                )
-                if len(matches) != 1:
-                    raise ValueError("missing_or_duplicate_pod5_read")
-                raw_length = matches[0].num_samples
-                # Dorado may omit a terminal fractional move block. Coordinates
-                # still refer to the original signal; never tolerate a full block.
-                dorado_samples = int(record.get_tag("ns"))
-                move_stride = int(record.get_tag("mv")[0])
-                if not signal_lengths_agree(raw_length, dorado_samples, move_stride):
-                    raise ValueError("pod5_dorado_signal_length_mismatch")
-                if head_poly:
-                    candidate_start, candidate_end, head_boundary_sample = (
-                        head_poly_bounds(
-                            record,
-                            head_end,
-                            raw_length,
-                            args.chunk_size_samples,
-                            args.min_candidate_samples,
-                        )
-                    )
-                rows[read_id] = {
-                    "manifest_version": HEAD_POLY_VERSION if head_poly else VERSION,
-                    "read_id": read_id,
-                    "pod5_path": str(pod5_path),
-                    "bam_path": str(dorado),
-                    "pod5_file_id": filename,
-                    "split": "",
-                    "orientation": "reverse" if record.is_reverse else "forward",
-                    "raw_signal_length": raw_length,
-                    "chunk_start_sample": candidate_start,
-                    "chunk_end_sample": candidate_end,
-                    "poly_start_sample": poly_start if nominal else "",
-                    "poly_end_sample": poly_end if nominal else "",
-                    "poly_type": ("polyT" if record.is_reverse else "polyA")
-                    if nominal
-                    else "none",
-                    "training_length_nt": nominal,
-                    "true_length_nt": nominal,
-                    "nominal_length_nt": nominal,
-                    "observed_sequence_length_nt": (
-                        flank_start - head_end if flank_start is not None else ""
-                    ),
-                    "label_status": "poly_present" if nominal else "zero_nt",
-                    "poly_is_complete": "true",
-                    "failure_reason": "",
-                    "label_source": "construct_nominal_weak_supervision",
-                    "flank_source": "0A_downstream_consensus_cross_length_checked",
-                    "flank_status": "provisional_both_anchors",
-                    "selection_reason": "",
-                    "reference_name": name,
-                    "head_end_base": head_end,
-                    "flank_start_base": flank_start,
-                    "move_stride": int(record.get_tag("mv")[0]),
-                    "trim_start_samples": int(record.get_tag("ts")),
-                    "supervision_mode": "full",
-                    "candidate_start_sample": candidate_start,
-                    "candidate_end_sample": candidate_end,
-                    "dorado_signal_samples": dorado_samples,
-                    "model_input_samples": args.chunk_size_samples,
-                    "head_excluded": "true",
-                    "head_boundary_sample": head_boundary_sample,
-                }
-                if head_poly:
-                    length_only_row(rows[read_id], "not_applicable_head_poly")
-                    rows[read_id].update(
-                        flank_status="not_applicable_no_flank",
-                        flank_source="not_applicable_no_flank",
-                    )
-                elif flank_start is None:
-                    length_only_row(rows[read_id], boundary_reason)
-                row = rows[read_id]
-                group_counts[
-                    _sampling_group(row, split_zero_orientation=strict_balance)
-                ] += 1
-                if nominal > 0 and row["supervision_mode"] == "full":
-                    cross_lengths[nominal] += 1
-                audit[read_id] = "eligible"
-                if args.stop_when_full and _metadata_quotas_met(
-                    group_counts,
-                    target_groups,
-                    args.per_group,
-                    cross_lengths,
-                    args.min_flank_reads,
-                    require_flank=not head_poly,
-                ):
-                    metadata_paused = True
-                    quota_reached = True
-                    print(
-                        "All requested quotas and quality checks satisfied; pausing "
-                        "boundary/POD5 metadata collection. Continuing lightweight "
-                        "UUID validation to the scan limit/EOF.",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                pod5_path = batch_pod5_paths.get(filename)
+                if pod5_path is None:
+                    pod5_path = (pod5_dir / filename).resolve()
+                    if Path(filename).name != filename or not is_allowed_pod5_path(
+                        pod5_path, pod5_dir, pod5_root
+                    ):
+                        raise ValueError("invalid_pod5_filename")
+                    if not pod5_path.is_file():
+                        raise ValueError("missing_pod5_file")
+                    batch_pod5_paths[filename] = pod5_path
             except ValueError as error:
                 audit[read_id] = str(error)
-    write_audit(output, assigned, audit)
+                continue
+            pending.append(
+                _MetadataCandidate(
+                    record=record,
+                    read_id=read_id,
+                    reference_name=name,
+                    nominal_length_nt=nominal,
+                    head_end_base=head_end,
+                    flank_start_base=flank_start,
+                    boundary_reason=boundary_reason,
+                    chunk_bounds=(candidate_start, candidate_end, head_boundary_sample),
+                    poly_bounds=(poly_start, poly_end),
+                    pod5_filename=filename,
+                    pod5_path=pod5_path,
+                )
+            )
+            if len(pending) == batch_limit:
+                flush_pending()
+                batch_limit = metadata_batch_limit()
+        flush_pending()
     flank_validated = (
         len(cross_lengths) >= 2 and sum(cross_lengths.values()) >= args.min_flank_reads
     )
@@ -929,9 +1074,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
         _sampling_group(row, split_zero_orientation=strict_balance) for row in selected
     )
     for read_id in assigned:
-        if read_id not in audit:
-            audit[read_id] = "not_seen_in_dorado_scan"
-        elif read_id in selected_ids:
+        if read_id in selected_ids:
             audit[read_id] = f"selected_{rows[read_id]['supervision_mode']}"
         elif audit[read_id] == "eligible":
             row = rows[read_id]
@@ -949,6 +1092,8 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "manifest_version": HEAD_POLY_VERSION if head_poly else VERSION,
         "construct_structure": args.structure,
+        "construct_assignment_source": CONSTRUCT_ASSIGNMENT_SOURCE,
+        "pod5_root": str(pod5_root) if pod5_root is not None else None,
         "flank_sequence": flank,
         "flank_status": (
             "not_applicable_no_flank"
@@ -989,7 +1134,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             key: str(value) if isinstance(value, Path) else value
             for key, value in vars(args).items()
         },
-        "inputs": [str(path) for path in (bonito, dorado, reference, pod5_dir)],
+        "inputs": [str(path) for path in (dorado, reference, pod5_dir)],
         "scan_counts": dict(counts),
         "metadata_collection": {
             "stop_when_full": args.stop_when_full,
@@ -1096,7 +1241,7 @@ def prepare(args: argparse.Namespace) -> dict[str, Any]:
             "path": str(exclusion_path),
             "sha256": exclusion_sha256,
             "requested_ids": len(excluded_ids),
-            "excluded_assigned_ids": excluded_assigned,
+            "excluded_assigned_ids": len(matched_exclusions),
             "selected_overlap": len(
                 {row["read_id"] for row in selected} & excluded_ids
             ),
@@ -1134,8 +1279,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("raw-edge",),
         help="Default for head-poly: raw-edge candidate, not a verified Poly endpoint.",
     )
-    parser.add_argument("--bonito-bam", type=Path, required=True)
-    parser.add_argument("--dorado-bam", type=Path, required=True)
+    parser.add_argument(
+        "--dorado-bam",
+        type=Path,
+        required=True,
+        help="Dorado BAM aligned to --reference with move tags",
+    )
     parser.add_argument("--pod5-dir", type=Path, required=True)
     parser.add_argument("--reference", type=Path, default=Path("fixed_len_ref.fa"))
     parser.add_argument(

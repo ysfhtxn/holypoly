@@ -101,12 +101,15 @@ def test_path_precedence(tmp_path: Path) -> None:
     default_work = tmp_path / "default-work"
     local_data = tmp_path / "local-data"
     local_work = tmp_path / "local-work"
+    local_pod5 = tmp_path / "local-pod5"
     environment_data = tmp_path / "environment-data"
     environment_work = tmp_path / "environment-work"
+    environment_pod5 = tmp_path / "environment-pod5"
     cli_data = tmp_path / "cli-data"
     _write_default(default_path, default_data, default_work)
     local_path.write_text(
-        f"paths:\n  data_root: {local_data}\n  work_root: {local_work}\n",
+        f"paths:\n  data_root: {local_data}\n  work_root: {local_work}\n"
+        f"  pod5_root: {local_pod5}\n",
         encoding="utf-8",
     )
 
@@ -117,13 +120,34 @@ def test_path_precedence(tmp_path: Path) -> None:
         environ={
             "HOLYPOLY_DATA_ROOT": str(environment_data),
             "HOLYPOLY_WORK_ROOT": str(environment_work),
+            "HOLYPOLY_POD5_ROOT": str(environment_pod5),
         },
     )
 
     assert config.paths.data_root == cli_data
     assert config.paths.work_root == environment_work
+    assert config.paths.pod5_root == environment_pod5
     assert config.paths.pod5_dir == Path("pod5")
     assert config.doctor.sample_size == 2
+    local_config = load_config(local_path, default_path=default_path, environ={})
+    assert local_config.paths.pod5_root == local_pod5
+
+
+def test_pod5_root_outside_data_cannot_include_work_outputs(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    data = work / "inputs"
+    data.mkdir(parents=True)
+    for pod5_root in (tmp_path, work / "results"):
+        pod5_root.mkdir(exist_ok=True)
+        paths = load_config(
+            environ={
+                "HOLYPOLY_DATA_ROOT": str(data),
+                "HOLYPOLY_WORK_ROOT": str(work),
+                "HOLYPOLY_POD5_ROOT": str(pod5_root),
+            }
+        ).paths
+        with pytest.raises(ConfigError, match="pod5_root.*work_root"):
+            paths.resolve_pod5_root()
 
 
 def test_local_values_override_defaults(tmp_path: Path) -> None:

@@ -22,6 +22,7 @@ from holypoly.training.data import (
     ManifestSupervisionMode,
     PolyTrainingDataset,
     PolyTrainingRecord,
+    load_training_manifest,
 )
 from holypoly.training.evaluate import (
     _ranks,
@@ -33,6 +34,7 @@ from holypoly.training.evaluate import (
 )
 from tests.isolated.helpers import tiny_v5_basecaller
 from tests.isolated.training.test_command import FIELDNAMES, _row
+from tests.isolated.training.test_integral_data_flow import write_window_speed_table
 
 
 def _record(read_id: str) -> PolyTrainingRecord:
@@ -332,7 +334,7 @@ def test_evaluation_dry_run_loads_no_checkpoint_or_signal(
 
 
 @pytest.mark.parametrize(
-    "mode", ["mean", "sum", "duration_only", "mean_duration", "tcn"]
+    "mode", ["mean", "sum", "duration_only", "mean_duration", "tcn", "gated"]
 )
 def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
@@ -359,12 +361,15 @@ def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
     model_dir.mkdir(parents=True)
     (model_dir / "config.toml").write_text("[standardisation]\nmean=0\nstdev=1\n")
     whole_read = mode == "tcn"
-    length_mode = "sum" if whole_read else mode
+    gated = mode == "gated"
+    tcn = whole_read or gated
+    length_mode = "sum" if tcn else mode
     model = HolypolyModel(
         tiny_v5_basecaller(),
-        hidden_features=128 if whole_read else 16,
+        hidden_features=128 if tcn else 16,
         length_head_mode=length_mode,
-        head_type="tcn" if whole_read else "legacy",
+        head_type="tcn" if tcn else "legacy",
+        length_head_type="gated_rate_integral" if gated else "sum_mean_duration",
         use_timing_reference=whole_read,
     )
     checkpoint = work_root / "checkpoint.pt"
@@ -435,6 +440,20 @@ def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
             "timing_reference_summary_sha256": sha256(timing_summary),
         }
         timing_args = ["--timing-reference-manifest", str(table)]
+    elif gated:
+        table = work_root / "timing/timing_reference.tsv"
+        write_window_speed_table(table, manifest, load_training_manifest(manifest))
+        timing_summary = table.parent / "summary.json"
+        payload["joint_config"] = {
+            "s_local_manifest_sha256": sha256(table),
+            "s_local_summary_sha256": sha256(timing_summary),
+        }
+        config = work_root / "local.yaml"
+        config.write_text(
+            "joint_training:\n  s_local_manifests:\n"
+            f"    {manifest.relative_to(work_root)}: {table.relative_to(work_root)}\n"
+        )
+        timing_args = ["--config", str(config)]
     torch.save(payload, checkpoint)
     before = checkpoint.read_bytes()
 
@@ -484,8 +503,9 @@ def test_evaluation_exports_test_only_and_restores_checkpoint_hidden_size(
     assert summary["head_config"]["length_head_mode"] == length_mode
     assert (output / "metrics_by_group.tsv").is_file()
     assert checkpoint.read_bytes() == before
-    if whole_read:
-        assert summary["timing_reference_manifest"] == str(table)
+    if whole_read or gated:
+        summary_key = "s_local_manifest" if gated else "timing_reference_manifest"
+        assert summary[summary_key] == str(table)
         timing_summary.write_text(timing_summary.read_text() + "\n")
         args[args.index("results/test")] = "results/table-mismatch"
         assert main(args) == 2

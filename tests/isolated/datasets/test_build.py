@@ -53,10 +53,9 @@ def bundle_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 record = pysam.AlignedSegment.fromstring("\t".join(fields), header)
                 record.set_tag("fn", "synthetic.pod5")
                 records.append(record)
-    for name in ("bonito.bam", "dorado.bam"):
-        with pysam.AlignmentFile(data / name, "wb", header=header) as stream:
-            for record in records:
-                stream.write(record)
+    with pysam.AlignmentFile(data / "dorado.bam", "wb", header=header) as stream:
+        for record in records:
+            stream.write(record)
     counts = {record.query_name: int(record.get_tag("ns")) + 2 for record in records}
 
     class MetadataReader:
@@ -72,7 +71,10 @@ def bundle_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             pass
 
         def reads(self, *, selection, missing_ok):
-            return [SimpleNamespace(num_samples=counts[selection[0]])]
+            return [
+                SimpleNamespace(read_id=read_id, num_samples=counts[read_id])
+                for read_id in selection
+            ]
 
     monkeypatch.setattr(pod5, "Reader", MetadataReader)
     args = build.build_parser().parse_args(
@@ -81,8 +83,6 @@ def bundle_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             str(data),
             "--work-root",
             str(work),
-            "--bonito-bam",
-            "bonito.bam",
             "--dorado-bam",
             "dorado.bam",
             "--pod5-dir",
@@ -116,6 +116,8 @@ def test_bundle_pairs_hashes_splits_and_timing_without_changing_inputs(
     result = build.run(args)
     output = work / args.output_dir
     assert result["status"] == "complete"
+    assert set(result["inputs"]) == {"dorado_bam", "pod5_dir", "reference"}
+    assert result["construct_assignment_source"] == prepare.CONSTRUCT_ASSIGNMENT_SOURCE
     assert result["balancing"] == "strict_length_type_zero_orientation"
     manifest = output / "length/manifest.tsv"
     lengths = load_training_manifest(manifest)
@@ -198,7 +200,7 @@ def test_joint_launcher_validates_completed_v4_bundle(tmp_path, monkeypatch):
 def test_default_preflight_opens_no_bam_or_pod5_and_writes_nothing(
     tmp_path, monkeypatch
 ):
-    args, _, work = bundle_setup(tmp_path, monkeypatch)
+    args, data, work = bundle_setup(tmp_path, monkeypatch)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("preflight must not scan BAM/POD5")
@@ -208,7 +210,22 @@ def test_default_preflight_opens_no_bam_or_pod5_and_writes_nothing(
     result = build.run(args)
     assert result["status"] == "planned"
     assert result["resources"]["dorado_passes"] == 3
+    assert result["resources"]["full_scan_bam_bytes"] == (
+        3 * (data / args.dorado_bam).stat().st_size
+    )
     assert list(work.iterdir()) == []
+
+
+def test_external_pod5_root_does_not_allow_bam_outside_data_root(tmp_path, monkeypatch):
+    args, data, _ = bundle_setup(tmp_path, monkeypatch)
+    pod5_root = tmp_path / "raw-pod5"
+    pod5_root.mkdir()
+    bam = data / args.dorado_bam
+    target = bam.rename(pod5_root / bam.name)
+    bam.symlink_to(target)
+    monkeypatch.setenv("HOLYPOLY_POD5_ROOT", str(pod5_root))
+    with pytest.raises(ValueError, match="dorado_bam must exist inside data_root"):
+        build.preflight(args)
 
 
 @pytest.mark.parametrize("target", ["data", "repository", "work", "symlink"])

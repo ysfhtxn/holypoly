@@ -5,7 +5,7 @@
 适用前提仍为已确认的无设计下游 flank 的 `head–Poly` 构建。
 
 ```text
-Bonito BAM + Dorado BAM/moves + POD5 + reference head
+Dorado 比对 BAM（含 moves）+ POD5 + reference head
     → UUID/构建关联、head 排除、raw-edge 候选、分组抽样和 split
     → length/manifest.tsv（构建标称长度与弱状态）
     → sequence/sequence_manifest.tsv（同源、同 split 的 head 内部序列）
@@ -18,12 +18,15 @@ Bonito BAM + Dorado BAM/moves + POD5 + reference head
 在项目根目录运行。配置文件中的 data root 和 work root 必须真实存在，
 不能保留 `/path/to/...` 占位值。输入路径相对 data root，输出相对外部 work root。
 输出目录必须不存在；`<sample>` 换成实际样本名称。
+Dorado BAM 使用同一份构建 FASTA 比对，并在 basecalling 时开启 `--emit-moves`。
+若 POD5 通过软链接来自另一个原始数据目录，设置 `HOLYPOLY_POD5_ROOT`
+或本地配置的 `paths.pod5_root`，并在制表、联合训练和评估时使用同一配置。
+[目录软链接示例](head_free_platform_qc_dataset.md#从原始数据制作)
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src \
 src/bonito/.venv/bin/python -m holypoly.datasets.build \
   --config configs/local.yaml \
-  --bonito-bam basecalls/<sample>/basecalls.bam \
   --dorado-bam dorado_calls/<sample>/dorado_basecalls.bam \
   --pod5-dir pod5/<sample> --reference fixed_len_ref.fa \
   --output-dir metadata/<sample>-head-poly-smoke \
@@ -48,15 +51,16 @@ src/bonito/.venv/bin/python -m holypoly.datasets.build \
 | 减少配额达到后的昂贵检查 | `--stop-when-full`；保留 BAM 顺序采样偏差，默认不启用 |
 
 `--max-records` 对所有阶段使用同一上限，避免长度只扫前缀、配套步骤却意外全扫。
-两份 BAM 的顺序可能不同，小范围扫描缺组不能证明全数据缺组。
+小范围扫描缺组不能证明全数据缺组。
 联合 A/T 任一必需组不足 3 条时失败；稀缺组会把所有组缩减到共同可用数量。
 单类型各长度独立取最多 `--per-group` 条，不会补造缺组。
 目录名不承诺数量，实际数量以 `length/summary.json` 为准。
 
 ## 固定的数据定义与质控
 
-1. 保留 Bonito UUID/构建关联、Dorado 构建一致性和 head 末端覆盖检查。
-   默认检查 head 最后 24 bp，错误比例最多 0.1，不推断或搜索下游 flank。
+1. 使用 Dorado 主比对的参考名称分配构建，以 read UUID 关联 POD5。拒绝未知构建和
+   重复主比对，记录 `construct_assignment_source=dorado_primary_alignment`。
+   默认检查 head 最后 24 bp，错误比例最多 0.1。
 2. 用实际 Dorado `mv/ts` 映射原始 sample；拒绝跨越共享 move block 的 head 切口。
    POD5 与 Dorado `ns` 只允许不足一个实际 move stride 的末尾样本差；
    长度、序列和时间参照统一使用此检查，不把 stride 写死为某个数值。
@@ -102,7 +106,7 @@ src/bonito/.venv/bin/python -m holypoly.datasets.build \
 * 如启用时间参照，检查 `timing/summary.json` 的各 split 可用率；
   train/validation 必须有可用参照才能启动对应训练。
 
-默认扫描 Bonito 一遍、Dorado 两遍；有时间参照时 Dorado 三遍。
+默认扫描 Dorado BAM 两遍，分别制作长度表和序列表。启用时间参照时扫描三遍。
 仅读取所需 POD5 元数据，不复制 signal、不加载模型、不使用 GPU。
 完整 HDD 扫描可能数分钟至数小时；内存随 UUID/审计表增长，百万 reads 可达 GB 级。
 除所选 read 表格外，全量 audit 可能每百万 reads 数百 MB。

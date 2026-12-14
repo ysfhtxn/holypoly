@@ -18,8 +18,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from holypoly.core.config import load_config
-from holypoly.datasets.prepare import bam_records, load_heads, move_bounds, write_table
+from holypoly.core.config import is_allowed_pod5_path, load_config
+from holypoly.datasets.prepare import MoveTable, bam_records, load_heads, write_table
 from holypoly.datasets.signal_metadata import signal_lengths_agree
 
 VERSION = "reference-head-sequence-v1"
@@ -50,8 +50,9 @@ FIELDS = (
 
 
 def sha256(path: Path) -> str:
-    """Hash small manifest/reference inputs; never hash whole BAM or POD5 files."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """Stream a metadata file's SHA-256 without loading it into memory."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def select_head_window(
@@ -63,6 +64,7 @@ def select_head_window(
     min_base_quality: int = 15,
     min_mapping_quality: int = 20,
     max_homopolymer: int = 4,
+    move_table: MoveTable | None = None,
 ) -> dict[str, Any]:
     """Select one unique, exact, indel-free head window in acquisition order.
 
@@ -77,11 +79,10 @@ def select_head_window(
         raise ValueError("missing_sequence_or_base_qualities")
     if len(head) < target_bases + 2 * margin_bases:
         raise ValueError("head_too_short_for_interior_window")
-    # Including insertions/deletions in this list makes them break exact runs.
-    pairs = record.get_aligned_pairs()
-    run: list[tuple[int, int]] = []
-    candidates: list[list[tuple[int, int]]] = []
-    for query, reference in pairs:
+    # Try windows nearest the head end first. Insertions/deletions break runs.
+    run_length = 0
+    next_query, next_reference = len(sequence), len(head)
+    for query, reference in reversed(record.get_aligned_pairs()):
         valid = (
             query is not None
             and reference is not None
@@ -90,17 +91,17 @@ def select_head_window(
             and qualities[query] >= min_base_quality
         )
         if not valid:
-            run = []
+            run_length = 0
             continue
-        if run and (query != run[-1][0] + 1 or reference != run[-1][1] + 1):
-            run = []
-        run.append((query, reference))
-        if len(run) >= target_bases:
-            candidates.append(run[-target_bases:])
-    # Prefer a window near the head end, always inside the configured margins.
-    for window in reversed(candidates):
-        query_start, reference_start = window[0]
-        query_end, reference_end = window[-1][0] + 1, window[-1][1] + 1
+        if query == next_query - 1 and reference == next_reference - 1:
+            run_length += 1
+        else:
+            run_length = 1
+        next_query, next_reference = query, reference
+        if run_length < target_bases:
+            continue
+        query_start, reference_start = query, reference
+        query_end, reference_end = query + target_bases, reference + target_bases
         target = head[reference_start:reference_end]
         if any(base * (max_homopolymer + 1) in target for base in "ACGT"):
             continue
@@ -108,20 +109,22 @@ def select_head_window(
             target
         ) != sequence.rfind(target):
             continue
-        start, end = move_bounds(record, query_start, query_end)
+        if move_table is None:
+            move_table = MoveTable.from_record(record)
+        start, end = move_table.bounds(query_start, query_end)
         # Do not split several bases emitted at the same move boundary.
-        before_base = query_end if record.is_reverse else query_start - 1
-        last_base = query_start if record.is_reverse else query_end - 1
+        before_base = query_end if move_table.reverse else query_start - 1
+        last_base = query_start if move_table.reverse else query_end - 1
         if (
             0 <= before_base < len(sequence)
-            and move_bounds(record, before_base, before_base + 1)[0] == start
+            and move_table.bounds(before_base, before_base + 1)[0] == start
         ):
             continue
-        if move_bounds(record, last_base, last_base + 1)[0] == end:
+        if move_table.bounds(last_base, last_base + 1)[0] == end:
             continue
         if start >= end:
             continue
-        if record.is_reverse:
+        if move_table.reverse:
             target = target.translate(str.maketrans("ACGT", "TGCA"))[::-1]
         return {
             "chunk_start_sample": start,
@@ -138,12 +141,14 @@ def select_head_window(
 
 
 def prepare(
-    args: argparse.Namespace, *, record_observer: Callable[[Any], None] | None = None
+    args: argparse.Namespace,
+    *,
+    record_observer: Callable[[Any], MoveTable | None] | None = None,
 ) -> dict[str, Any]:
     """Audit IDs in a bounded scan; an optional observer sees every BAM record.
 
-    The strict raw-data builder uses the observer for this run's checked moves,
-    avoiding a second scan of the same prefix. Existing CLI behavior is intact.
+    The observer can return the current record's validated table for head window
+    extraction. The strict builder retains selected tables for offline signal QC.
     """
     config = load_config(
         args.config, cli_data_root=args.data_root, cli_work_root=args.work_root
@@ -154,6 +159,7 @@ def prepare(
         p.expanduser().resolve()
         for p in (config.paths.data_root, config.paths.work_root)
     )
+    pod5_root = config.paths.resolve_pod5_root()
     project = Path(__file__).resolve().parents[3]
     output = (work / args.output_dir).resolve()
     if (
@@ -211,8 +217,10 @@ def prepare(
                 "requires a head-poly length_only manifest with known head references"
             )
         pod5 = Path(row["pod5_path"]).resolve()
-        if not pod5.is_relative_to(data) or not pod5.is_file():
-            raise ValueError("source POD5 paths must exist inside data_root")
+        if not is_allowed_pod5_path(pod5, data, pod5_root) or not pod5.is_file():
+            raise ValueError(
+                "source POD5 paths must exist inside data_root or pod5_root"
+            )
         by_id[read_id] = row
     summary: dict[str, Any] = {
         "manifest_version": VERSION,
@@ -276,8 +284,7 @@ def prepare(
     ) as records:
         for record in records:
             scanned += 1
-            if record_observer is not None:
-                record_observer(record)
+            moves = record_observer(record) if record_observer is not None else None
             if (
                 record.is_secondary
                 or record.is_supplementary
@@ -305,12 +312,17 @@ def prepare(
                     min_base_quality=args.min_base_quality,
                     min_mapping_quality=args.min_mapping_quality,
                     max_homopolymer=args.max_homopolymer,
+                    move_table=moves,
                 )
                 raw_length = int(source["raw_signal_length"])
-                stride = int(record.get_tag("mv")[0])
-                if not signal_lengths_agree(
-                    raw_length, int(record.get_tag("ns")), stride
-                ):
+                if moves is None:
+                    stride, samples = (
+                        int(record.get_tag("mv")[0]),
+                        int(record.get_tag("ns")),
+                    )
+                else:
+                    stride, samples = moves.stride, moves.samples
+                if not signal_lengths_agree(raw_length, samples, stride):
                     raise ValueError("source_raw_length_disagreement")
                 start, end = window["chunk_start_sample"], window["chunk_end_sample"]
                 if (

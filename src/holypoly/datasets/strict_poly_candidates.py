@@ -106,16 +106,28 @@ def _window_stats(values: NDArray[np.float64], size: int, hop: int) -> dict[str,
     """Return float64 robust statistics for unmodified strided raw windows."""
     windows = np.lib.stride_tricks.sliding_window_view(values, size)[::hop]
     median = np.median(windows, axis=1)
+    deviations = windows - median[:, None]
+    np.abs(deviations, out=deviations)
+    spread = 1.4826 * np.median(deviations, axis=1, overwrite_input=True)
     half = size // 2
-    return {
-        "start": np.arange(len(windows)) * hop,
-        "end": np.arange(len(windows)) * hop + size,
-        "center": np.arange(len(windows)) * hop + half,
-        "m": median,
-        "s": 1.4826 * np.median(np.abs(windows - median[:, None]), axis=1),
-        "d": np.abs(
+    if size % 2 == 0 and half % hop == 0:
+        # The right halves start on the same grid as the left halves.
+        shift = half // hop
+        halves = np.lib.stride_tricks.sliding_window_view(values, half)[::hop]
+        levels = np.median(halves, axis=1)
+        drift = np.abs(levels[:-shift] - levels[shift:])
+    else:
+        drift = np.abs(
             np.median(windows[:, :half], axis=1) - np.median(windows[:, half:], axis=1)
-        ),
+        )
+    starts = np.arange(len(windows)) * hop
+    return {
+        "start": starts,
+        "end": starts + size,
+        "center": starts + half,
+        "m": median,
+        "s": spread,
+        "d": drift,
     }
 
 

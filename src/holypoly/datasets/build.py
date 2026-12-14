@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from holypoly.core.config import load_config
+from holypoly.core.config import is_allowed_pod5_path, load_config
 from holypoly.datasets import prepare, prepare_sequence
 from holypoly.datasets.length_groups import parse_nominal_length_nt
 from holypoly.datasets.prepare_sequence import sha256
@@ -26,8 +26,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path)
     parser.add_argument("--data-root", type=Path)
     parser.add_argument("--work-root", type=Path)
-    parser.add_argument("--bonito-bam", type=Path, required=True)
-    parser.add_argument("--dorado-bam", type=Path, required=True)
+    parser.add_argument(
+        "--dorado-bam",
+        type=Path,
+        required=True,
+        help="Dorado BAM aligned to --reference with move tags",
+    )
     parser.add_argument("--pod5-dir", type=Path, required=True)
     parser.add_argument("--reference", type=Path, default=Path("fixed_len_ref.fa"))
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -89,6 +93,7 @@ def preflight(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(
             f"configured roots must exist: data_root={data}, work_root={work}"
         )
+    pod5_root = config.paths.resolve_pod5_root()
     project = Path(__file__).resolve().parents[3]
     output = (work / args.output_dir).resolve()
     if (
@@ -105,10 +110,14 @@ def preflight(args: argparse.Namespace) -> dict[str, Any]:
             "choose a new external work-root output outside raw data/repository"
         )
     inputs = {}
-    for key in ("bonito_bam", "dorado_bam", "pod5_dir", "reference"):
+    for key in ("dorado_bam", "pod5_dir", "reference"):
         path = (data / getattr(args, key)).resolve()
-        valid = path.is_dir() if key == "pod5_dir" else path.is_file()
-        if not valid or not path.is_relative_to(data):
+        if key == "pod5_dir":
+            if not path.is_dir() or not is_allowed_pod5_path(path, data, pod5_root):
+                raise ValueError(
+                    f"pod5_dir must exist inside data_root or pod5_root: {path}"
+                )
+        elif not path.is_file() or not path.is_relative_to(data):
             raise ValueError(f"{key} must exist inside data_root: {path}")
         inputs[key] = str(path)
     if (
@@ -154,18 +163,17 @@ def preflight(args: argparse.Namespace) -> dict[str, Any]:
         for key, path in inputs.items()
         if key != "pod5_dir"
     }
-    bam_bytes = (
-        fingerprints["bonito_bam"]["bytes"]
-        + (2 + int(args.with_timing_reference)) * fingerprints["dorado_bam"]["bytes"]
-    )
+    dorado_passes = 2 + int(args.with_timing_reference)
     return {
         "workflow": "head-poly-dataset",
         "status": "planned",
         "data_root": str(data),
+        "pod5_root": str(pod5_root) if pod5_root is not None else None,
         "work_root": str(work),
         "output_dir": str(output),
         "inputs": inputs,
         "input_metadata": fingerprints,
+        "construct_assignment_source": prepare.CONSTRUCT_ASSIGNMENT_SOURCE,
         "settings": {
             key: str(value) if isinstance(value, Path) else value
             for key, value in vars(args).items()
@@ -175,9 +183,8 @@ def preflight(args: argparse.Namespace) -> dict[str, Any]:
         else "per_length",
         "resources": {
             "max_records_per_pass": args.max_records,
-            "bonito_passes": 1,
-            "dorado_passes": 2 + int(args.with_timing_reference),
-            "full_scan_bam_bytes": bam_bytes,
+            "dorado_passes": dorado_passes,
+            "full_scan_bam_bytes": dorado_passes * fingerprints["dorado_bam"]["bytes"],
             "pod5_access": "selected UUID/sample-count metadata only; no signal copies",
             "gpu": False,
             "cpu": "sequential; memory grows with read-ID mappings/audit",
@@ -200,7 +207,7 @@ def preflight(args: argparse.Namespace) -> dict[str, Any]:
 def run(
     args: argparse.Namespace,
     *,
-    sequence_record_observer: Callable[[Any], None] | None = None,
+    sequence_record_observer: Callable[[Any], prepare.MoveTable | None] | None = None,
 ) -> dict[str, Any]:
     """Prepare matched artifacts; record failed/incomplete stages without overwrites."""
     summary = preflight(args)
@@ -225,8 +232,6 @@ def run(
             args,
             prepare.build_parser(),
             [
-                "--bonito-bam",
-                str(args.bonito_bam),
                 "--dorado-bam",
                 str(args.dorado_bam),
                 "--pod5-dir",
@@ -234,6 +239,7 @@ def run(
             ],
             data_root=Path(summary["data_root"]),
             work_root=Path(summary["work_root"]),
+            pod5_dir=Path(summary["inputs"]["pod5_dir"]),
             output_dir=output / "length",
             structure="head-poly",
             signal_end_policy="raw-edge",

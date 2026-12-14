@@ -22,7 +22,6 @@
 PYTHONPATH=src src/bonito/.venv/bin/python -m holypoly.datasets.prepare \
   --config configs/local.yaml \
   --structure head-poly --signal-end-policy raw-edge \
-  --bonito-bam basecalls/<sample>/basecalls.bam \
   --dorado-bam dorado_calls/<sample>/dorado_basecalls.bam \
   --pod5-dir pod5/<sample> --reference fixed_len_ref.fa \
   --output-dir metadata/<new-candidates> \

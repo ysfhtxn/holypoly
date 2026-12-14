@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from holypoly.training.loss_config import normalize_loss_config
 
 DEFAULT_CONFIG_PATH = Path("configs/default.yaml")
 DATA_ROOT_ENV = "HOLYPOLY_DATA_ROOT"
+POD5_ROOT_ENV = "HOLYPOLY_POD5_ROOT"
 WORK_ROOT_ENV = "HOLYPOLY_WORK_ROOT"
 M3_MANIFEST_ENV = "HOLYPOLY_M3_MANIFEST"
 BONITO_MODEL_ENV = "HOLYPOLY_BONITO_MODEL"
@@ -45,6 +46,7 @@ class PathsConfig:
     models_dir: Path
     logs_dir: Path
     cache_dir: Path
+    pod5_root: Path | None = None
 
     def data_path(self, relative_path: Path) -> Path | None:
         """Resolve a data-relative path without accessing the filesystem."""
@@ -57,6 +59,35 @@ class PathsConfig:
         if self.work_root is None:
             return None
         return self.work_root / relative_path
+
+    def resolve_pod5_root(self) -> Path | None:
+        """Resolve the optional POD5 input root with read/write separation."""
+        if self.pod5_root is None:
+            return None
+        root = self.pod5_root.expanduser().resolve()
+        if not root.is_dir():
+            raise ConfigError(f"pod5_root is not an existing directory: {root}")
+        if self.work_root is not None:
+            work = self.work_root.expanduser().resolve()
+            inside_data = self.data_root is not None and root.is_relative_to(
+                self.data_root.expanduser().resolve()
+            )
+            if work.is_relative_to(root) or (
+                root.is_relative_to(work) and not inside_data
+            ):
+                raise ConfigError(
+                    "pod5_root must be inside data_root or separate from work_root"
+                )
+        return root
+
+
+def is_allowed_pod5_path(
+    path: Path, primary_root: Path, pod5_root: Path | None
+) -> bool:
+    """Check an already resolved POD5 path against the allowed input roots."""
+    return path.is_relative_to(primary_root) or (
+        pod5_root is not None and path.is_relative_to(pod5_root)
+    )
 
 
 @dataclass(frozen=True)
@@ -131,6 +162,13 @@ class AppConfig:
     doctor: DoctorConfig
     auxiliary_loss: AuxiliaryLossConfig = AuxiliaryLossConfig()
     training: TrainingConfig = TrainingConfig()
+    joint_s_local_manifests: dict[Path, Path] = field(default_factory=dict)
+
+    def joint_local_speed_table(self, manifest: Path, work_root: Path) -> Path | None:
+        """Look up a joint training speed table by its work-relative source manifest."""
+        if not manifest.is_relative_to(work_root):
+            return None
+        return self.joint_s_local_manifests.get(manifest.relative_to(work_root))
 
 
 def load_config(
@@ -158,12 +196,16 @@ def load_config(
     model_values = _mapping_value(merged, "model")
     auxiliary_loss_values = _mapping_value(model_values, "auxiliary_loss")
     training_values = _mapping_value(merged, "training")
+    joint_values = _mapping_value(merged, "joint_training")
     active_environ = os.environ if environ is None else environ
 
     data_root = _optional_path(paths_values.get("data_root"), "paths.data_root")
     work_root = _optional_path(paths_values.get("work_root"), "paths.work_root")
+    pod5_root = _optional_path(paths_values.get("pod5_root"), "paths.pod5_root")
     if DATA_ROOT_ENV in active_environ:
         data_root = _required_path(active_environ[DATA_ROOT_ENV], DATA_ROOT_ENV)
+    if POD5_ROOT_ENV in active_environ:
+        pod5_root = _required_path(active_environ[POD5_ROOT_ENV], POD5_ROOT_ENV)
     if WORK_ROOT_ENV in active_environ:
         work_root = _required_path(active_environ[WORK_ROOT_ENV], WORK_ROOT_ENV)
     if cli_data_root is not None:
@@ -201,6 +243,7 @@ def load_config(
         paths=PathsConfig(
             data_root=data_root,
             work_root=work_root,
+            pod5_root=pod5_root,
             pod5_dir=_required_path(paths_values.get("pod5_dir"), "paths.pod5_dir"),
             basecalls_dir=_required_path(
                 paths_values.get("basecalls_dir"), "paths.basecalls_dir"
@@ -224,6 +267,14 @@ def load_config(
             cache_dir=_required_path(paths_values.get("cache_dir"), "paths.cache_dir"),
         ),
         doctor=DoctorConfig(sample_size=sample_size),
+        joint_s_local_manifests={
+            _required_path(source, "s_local_manifests source"): _required_path(
+                table, "s_local_manifests table"
+            )
+            for source, table in _mapping_value(
+                joint_values, "s_local_manifests"
+            ).items()
+        },
         auxiliary_loss=AuxiliaryLossConfig(
             lambda_location=_non_negative_float(
                 auxiliary_loss_values.get("lambda_location", 1.0),

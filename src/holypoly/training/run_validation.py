@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
+from holypoly.core.config import is_allowed_pod5_path
 from holypoly.training.data import ManifestSplit, PolyTrainingRecord
 from holypoly.training.engine import epoch_checkpoint_path
 
@@ -58,7 +59,10 @@ def validate_training_paths(
 
 
 def validate_manifest_sources(
-    records: Sequence[PolyTrainingRecord], *, data_root: Path
+    records: Sequence[PolyTrainingRecord],
+    *,
+    data_root: Path,
+    pod5_root: Path | None = None,
 ) -> None:
     """Check POD5 sources and required train/validation read separation."""
     split_read_ids: dict[ManifestSplit, set[str]] = {
@@ -66,9 +70,9 @@ def validate_manifest_sources(
     }
     for record in records:
         pod5_path = record.pod5_path.expanduser().resolve()
-        if pod5_path != data_root and not pod5_path.is_relative_to(data_root):
+        if not is_allowed_pod5_path(pod5_path, data_root, pod5_root):
             raise ValueError(
-                f"manifest POD5 path is outside data_root for read "
+                f"manifest POD5 path is outside data_root and pod5_root for read "
                 f"{record.read_id!r}: {pod5_path}"
             )
         if not pod5_path.is_file():

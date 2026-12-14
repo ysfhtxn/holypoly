@@ -19,7 +19,7 @@ from typing import Any
 from holypoly.datasets import build
 from holypoly.datasets import build_strict_poly_dataset as strict
 from holypoly.datasets.length_groups import parse_nominal_length_nt
-from holypoly.datasets.prepare import load_heads
+from holypoly.datasets.prepare import MoveTable, load_heads
 from holypoly.datasets.prepare_sequence import sha256
 
 WORKFLOW = "strict-poly-candidate-v1-from-raw"
@@ -67,7 +67,7 @@ def preflight(
     *,
     policy: strict.DatasetMethodPolicy = strict.STRICT_METHOD_POLICY,
 ) -> dict[str, Any]:
-    """Read small reference/config only, stat inputs, and report all three passes."""
+    """Read small reference/config only, stat inputs, and report scan resources."""
     if args.with_timing_reference:
         raise ValueError("timing is used for offline QC, not a TCN timing feature")
     if args.max_records == 0 and not args.allow_full_bam_scan:
@@ -121,9 +121,11 @@ def preflight(
         "output_dir": str(output),
         "training_dataset_dir": str(output / policy.dataset_subdirectory),
         "data_root": initial["data_root"],
+        "pod5_root": initial["pod5_root"],
         "work_root": initial["work_root"],
         "inputs": initial["inputs"],
         "input_metadata": initial["input_metadata"],
+        "construct_assignment_source": initial["construct_assignment_source"],
         "settings": {
             key: str(value) if isinstance(value, Path) else value
             for key, value in vars(args).items()
@@ -133,9 +135,6 @@ def preflight(
         "candidate_rules": vars(rules),
         "resources": {
             **initial["resources"],
-            "bonito_passes": 1,
-            "dorado_passes": 2,
-            "full_scan_bam_bytes": initial["resources"]["full_scan_bam_bytes"],
             "move_collection": "fused with this run's reference-head sequence scan",
             "selected_signal_reads_upper_bound": upper,
             "open_pod5_readers_cap": args.pod5_reader_cache_size,
@@ -250,7 +249,7 @@ def run(
         "Head-free platform QC" if policy.full_head_free_input else "Strict from raw"
     )
 
-    def collect_moves(record: Any) -> None:
+    def collect_moves(record: Any) -> MoveTable | None:
         """Initialize only after the NEW length pool exists; never read old tables."""
         nonlocal collector
         if collector is None:
@@ -269,7 +268,7 @@ def run(
                 },
                 sha256(manifest),
             )
-        collector.observe(record)
+        return collector.observe(record)
 
     try:
         summary["current_stage"] = stage_name

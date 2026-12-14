@@ -20,20 +20,26 @@ Defaults: Huber(delta=10), EPOCHS=5 BATCH_SIZE=32 SEQUENCE_BATCH_SIZE=1
           PREFETCH_BATCHES=2 POD5_READER_CACHE_SIZE=8 (0 disables each optimization)
 Length + weak status + native basecalling losses are enabled by default; location stays off.
 Optional: STATUS_SUPERVISION=0 is for explicit two-loss ablations.
-          HEAD_TYPE defaults to legacy (sum pooling); QC directories default to tcn.
+          New runs with s_local default to TCN with gated integration.
+          QC directories default to TCN. Other runs can select HEAD_TYPE explicitly.
           TCN has 128 channels. Whole-read timing datasets enable TCN timing by default.
           TCN_LENGTH_SUM_SCALE=0.001 (fixed positive multiplier before TCN length MLP).
           TCN_LENGTH_FEATURES=sum_mean_duration (default) or sum (old TCN checkpoints).
           LAMBDA_LENGTH=1 LAMBDA_STATUS=1 HUBER_DELTA_NT=10 (config weights if unset).
+Validation controls use length MAE. A patience of 0 disables its control.
+          EARLY_STOPPING_PATIENCE, LR_PLATEAU_PATIENCE (off for new runs by default).
+          LR_PLATEAU_FACTOR=0.5 LR_PLATEAU_MIN_SCALE=0.01 VALIDATION_MIN_DELTA_NT=0.
+          Omitted validation controls are inherited on resume.
 Optional: INITIALIZE_FROM=<compatible frozen sum/Huber checkpoint>, EXPERIMENT_ID.
           QC and length-generalization directories disallow INITIALIZE_FROM and RESUME_FROM.
           USE_TIMING_REFERENCE=0 turns timing off. For explicit inputs, set 1
           with TIMING_REFERENCE_MANIFEST=<table.tsv> to enable timing.
           Timing tables must be prepared separately; no automatic BAM scan.
 Resume: RESUME=1 or --resume; requires EXPERIMENT_ID=<existing-run> and no INITIALIZE_FROM.
-        EPOCHS is the target TOTAL epoch count, greater than the saved epoch.
+        EPOCHS is the TOTAL epoch limit, greater than the saved epoch.
         Keep original model/loss settings; length batch size and learning rates may change.
-        HEAD_LEARNING_RATE / ENCODER_LEARNING_RATE apply after optimizer restore.
+        Changing HEAD_LEARNING_RATE or ENCODER_LEARNING_RATE applies the requested pair.
+        Matching configured rates restore the saved effective rates.
         ALLOW_LEARNING_RATE_CHANGE=0 requires matching rates (default: 1).
         ALLOW_SEQUENCE_BATCH_SIZE_CHANGE=1 permits changing SEQUENCE_BATCH_SIZE.
         ALLOW_STATUS_GRADIENT_CHANGE=1 explicitly permits a status-gradient policy change.
@@ -134,12 +140,11 @@ if [[ -n "$DATASET_DIR" ]]; then
     esac
   fi
   printf 'Verified %s dataset at %s (head %s, %s samples, physical GPU %s)\n' \
-    "$DATASET_WORKFLOW" "$DATASET_DIR" "${HEAD_TYPE:-legacy}" "$CHUNK_SIZE_SAMPLES" "$GPU_ID" >&2
+    "$DATASET_WORKFLOW" "$DATASET_DIR" "${HEAD_TYPE:-auto}" "$CHUNK_SIZE_SAMPLES" "$GPU_ID" >&2
 fi
 EXPERIMENT_ID="${EXPERIMENT_ID:-$RUN_PREFIX-$(date +%Y%m%d-%H%M%S)}"
 
 ARGS=(--config "$CONFIG" --manifest "$MANIFEST" --sequence-manifest "$SEQUENCE_MANIFEST"
-  --head-type "${HEAD_TYPE:-legacy}"
   --tcn-length-sum-scale "${TCN_LENGTH_SUM_SCALE:-0.001}"
   --tcn-length-features "${TCN_LENGTH_FEATURES:-sum_mean_duration}"
   --frozen-sequence-monitor "${FROZEN_SEQUENCE_MONITOR:-auto}" --profile-batches "${PROFILE_BATCHES:-0}"
@@ -148,8 +153,10 @@ ARGS=(--config "$CONFIG" --manifest "$MANIFEST" --sequence-manifest "$SEQUENCE_M
   --sequence-batch-size "${SEQUENCE_BATCH_SIZE:-1}" --unfreeze-last-layers "${UNFREEZE_LAST_LAYERS:-1}"
   --head-learning-rate "${HEAD_LEARNING_RATE:-0.001}" --encoder-learning-rate "${ENCODER_LEARNING_RATE:-0.00001}"
   --lambda-basecall "${LAMBDA_BASECALL:-0.1}" --random-seed "${SEED:-20260923}")
-# Explicit environment options override YAML; omission preserves saved defaults.
-for option in LENGTH_HEAD_TYPE POLY_STRIDE RATE_BETA INIT_ALPHA B_EXIT_MAX; do
+# Forward explicitly set optional arguments.
+for option in HEAD_TYPE LENGTH_HEAD_TYPE POLY_STRIDE RATE_BETA INIT_ALPHA B_EXIT_MAX \
+  EARLY_STOPPING_PATIENCE LR_PLATEAU_PATIENCE LR_PLATEAU_FACTOR \
+  LR_PLATEAU_MIN_SCALE VALIDATION_MIN_DELTA_NT; do
   if [[ -n "${!option:-}" ]]; then
     flag="${option,,}"
     ARGS+=("--${flag//_/-}" "${!option}")

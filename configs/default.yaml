@@ -1,6 +1,7 @@
 paths:
   data_root: null
   work_root: null
+  pod5_root: null
   pod5_dir: pod5
   basecalls_dir: basecalls
   reference_path: fixed_len_ref.fa

@@ -42,17 +42,16 @@ def quota_setup(
     *,
     poly_types: tuple[str, ...] = ("polyA",),
 ) -> tuple[argparse.Namespace, list[str]]:
-    """Write synthetic BAMs and track POD5 metadata calls without loading signal."""
+    """Write a synthetic Dorado BAM and track POD5 metadata calls."""
     data_root, work_root = tmp_path / "inputs", tmp_path / "work"
     data_root.mkdir()
     work_root.mkdir()
     (data_root / "synthetic.pod5").touch()
     (data_root / "heads.fa").write_text("".join(f">{name}\n{HEAD}\n" for name in NAMES))
     header = {"SQ": [{"SN": name, "LN": len(HEAD)} for name in NAMES]}
-    for filename in ("bonito.bam", "dorado.bam"):
-        with pysam.AlignmentFile(data_root / filename, "wb", header=header) as bam:
-            for record in records:
-                bam.write(record)
+    with pysam.AlignmentFile(data_root / "dorado.bam", "wb", header=header) as bam:
+        for record in records:
+            bam.write(record)
     sample_counts = {record.query_name: record.get_tag("ns") + 2 for record in records}
     metadata_read_ids: list[str] = []
 
@@ -72,7 +71,10 @@ def quota_setup(
             self, *, selection: list[str], missing_ok: bool
         ) -> list[SimpleNamespace]:
             metadata_read_ids.extend(selection)
-            return [SimpleNamespace(num_samples=sample_counts[selection[0]])]
+            return [
+                SimpleNamespace(read_id=read_id, num_samples=sample_counts[read_id])
+                for read_id in selection
+            ]
 
     monkeypatch.setattr(pod5, "Reader", MetadataReader)
     args = build_parser().parse_args(
@@ -81,8 +83,6 @@ def quota_setup(
             str(data_root),
             "--work-root",
             str(work_root),
-            "--bonito-bam",
-            "bonito.bam",
             "--dorado-bam",
             "dorado.bam",
             "--reference",

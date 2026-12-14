@@ -11,7 +11,7 @@ import pysam
 import pytest
 
 from holypoly.datasets import prepare_sequence as module
-from holypoly.datasets.prepare import FIELDS, move_bounds, write_table
+from holypoly.datasets.prepare import FIELDS, MoveTable, move_bounds, write_table
 from holypoly.training.data import load_training_manifest
 from holypoly.training.sequence_data import load_sequence_manifest
 
@@ -127,6 +127,30 @@ def test_exact_head_window_uses_reference_and_acquisition_coordinates(
         record, start, end
     )
     assert window["chunk_end_sample"] - window["chunk_start_sample"] == 32 * 12
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_move_at_best_window_falls_back_to_earlier_window(
+    reverse: bool,
+) -> None:
+    record = sequence_alignment("synthetic", reverse=reverse)
+    bounds = {"target_bases": 32, "margin_bases": 12}
+    best = module.select_head_window(record, HEAD, **bounds)
+    assert best["reference_end_base"] == len(HEAD) - 12
+    index = (
+        record.query_length - best["query_start_base"] - 1
+        if reverse
+        else best["query_end_base"] - 1
+    )
+    counts = [1, 0] * record.query_length
+    counts[2 * index] = 2
+    counts[2 * (index + 1)] = 0
+    record.set_tag("mv", array("b", [6, *counts]))
+    window = module.select_head_window(
+        record, HEAD, move_table=MoveTable.from_record(record), **bounds
+    )
+    assert window["reference_end_base"] == best["reference_end_base"] - 1
+    assert window == module.select_head_window(record, HEAD, **bounds)
 
 
 def test_rejects_low_quality_indels_and_shared_move_boundaries() -> None:

@@ -3,7 +3,11 @@
 import csv
 import json
 import math
+from collections.abc import Sequence
+from copy import copy
 from dataclasses import asdict, replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -20,6 +24,7 @@ from holypoly.models.model import HolypolyModel
 from holypoly.training import engine, evaluate, joint_command, joint_engine
 from holypoly.training.data import (
     PolyTrainingDataset,
+    PolyTrainingRecord,
     collate_poly_training_examples,
     load_training_manifest,
 )
@@ -258,17 +263,14 @@ def test_collate_rejects_missing_or_invalid_speed_without_default(value) -> None
     assert batch.s_local is None if value is None else batch.s_local.numel() == 1
 
 
-def test_audited_window_speeds_keep_provenance_and_reject_whole_read(tmp_path) -> None:
-    records = [example.record for example in weak_status_examples()]
-    manifest = tmp_path / "source.tsv"
-    manifest.write_text("synthetic source bytes")
-    table = tmp_path / "timing.tsv"
-    header = (
+def write_window_speed_table(
+    table: Path, manifest: Path, records: Sequence[PolyTrainingRecord]
+) -> dict[str, Any]:
+    """Write a matching synthetic 96-base speed table and its provenance summary."""
+    table.parent.mkdir(parents=True, exist_ok=True)
+    table.write_text(
         "read_id\tsplit\traw_signal_length\treference_available\t"
         "reference_status\treference_samples_per_base\treference_log_rate_sd\n"
-    )
-    table.write_text(
-        header
         + "".join(
             f"{record.read_id}\t{record.split.value}\t{record.raw_signal_length}\t1\tok\t12\t0.1\n"
             for record in records
@@ -280,8 +282,17 @@ def test_audited_window_speeds_keep_provenance_and_reject_whole_read(tmp_path) -
         "timing_table_sha256": sha256(table),
         "window_config": asdict(TimingWindowConfig()),
     }
+    (table.parent / "summary.json").write_text(json.dumps(metadata))
+    return metadata
+
+
+def test_audited_window_speeds_keep_provenance_and_reject_whole_read(tmp_path) -> None:
+    records = [example.record for example in weak_status_examples()]
+    manifest = tmp_path / "source.tsv"
+    manifest.write_text("synthetic source bytes")
+    table = tmp_path / "timing.tsv"
+    metadata = write_window_speed_table(table, manifest, records)
     summary = tmp_path / "summary.json"
-    summary.write_text(json.dumps(metadata))
     speeds = load_local_speeds(table, records, source_manifest=manifest)
     assert list(speeds.values()) == pytest.approx([12.0, 12.0])
     batch = collate_poly_training_examples(
@@ -292,7 +303,8 @@ def test_audited_window_speeds_keep_provenance_and_reject_whole_read(tmp_path) -
     with pytest.raises(ValueError, match="provenance"):
         load_local_speeds(table, records, source_manifest=manifest)
     table.write_text(
-        header
+        table.read_text().splitlines()[0]
+        + "\n"
         + "".join(
             f"{record.read_id}\t{record.split.value}\t{record.raw_signal_length}\t0\tmissing_moves\t\t\n"
             for record in records
@@ -304,9 +316,11 @@ def test_audited_window_speeds_keep_provenance_and_reject_whole_read(tmp_path) -
         load_local_speeds(table, records, source_manifest=manifest)
 
 
-def test_joint_dry_run_accepts_zero_basecall_weight_and_requires_speeds(
-    tmp_path,
+@pytest.mark.parametrize("configured_table", [False, True])
+def test_joint_dry_run_requires_speeds_and_defaults_to_gated(
+    tmp_path, configured_table: bool
 ) -> None:
+    """Use the gated defaults with either inline or matching audited speeds."""
     args, _, _, work, manifest = sequence_setup(tmp_path)
     model_dir = work / "model"
     model_dir.mkdir()
@@ -341,21 +355,45 @@ def test_joint_dry_run_accepts_zero_basecall_weight_and_requires_speeds(
     prepare_sequence.prepare(args)
     with pytest.raises(ValueError, match="s_local"):
         joint_command.run(arguments)
-    with manifest.open() as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        fields, rows = reader.fieldnames, list(reader)
-    with manifest.open("w") as stream:
-        writer = csv.DictWriter(stream, fieldnames=[*fields, "s_local"], delimiter="\t")
-        writer.writeheader()
-        writer.writerows({**row, "s_local": 12} for row in rows)
-    # A new source hash requires a newly paired sequence manifest.
-    args.output_dir = "metadata/sequence-with-speeds"
-    prepare_sequence.prepare(args)
-    arguments.sequence_manifest = work / args.output_dir / "sequence_manifest.tsv"
+    if configured_table:
+        table = work / "metadata/speed/timing_reference.tsv"
+        write_window_speed_table(table, manifest, load_training_manifest(manifest))
+        with args.config.open("a") as stream:
+            stream.write(
+                "\njoint_training:\n  s_local_manifests:\n"
+                f"    {manifest.relative_to(work)}: {table.relative_to(work)}\n"
+            )
+    else:
+        with manifest.open() as stream:
+            reader = csv.DictReader(stream, delimiter="\t")
+            fields, rows = reader.fieldnames, list(reader)
+        with manifest.open("w") as stream:
+            writer = csv.DictWriter(
+                stream, fieldnames=[*fields, "s_local"], delimiter="\t"
+            )
+            writer.writeheader()
+            writer.writerows({**row, "s_local": 12} for row in rows)
+        # A new source hash requires a newly paired sequence manifest.
+        args.output_dir = "metadata/sequence-with-speeds"
+        prepare_sequence.prepare(args)
+        arguments.sequence_manifest = work / args.output_dir / "sequence_manifest.tsv"
+
+    arguments.head_type = None
+    arguments.length_head_type = None
+    baseline = copy(arguments)
+    baseline.length_head_type = "sum_mean_duration"
     result = joint_command.run(arguments)
-    assert result["joint_config"]["lambda_basecall"] == 0
-    assert result["joint_config"]["s_local_source"] == "manifest_s_local"
-    assert result["joint_config"]["s_local_clamp"] == [4.0, 60.0]
+    joint = result["joint_config"]
+    assert joint["head_type"] == "tcn"
+    assert joint["length_head_type"] == "gated_rate_integral"
+    assert joint["lambda_basecall"] == 0
+    assert joint["s_local_source"] == (
+        "audited_96_base_windows" if configured_table else "manifest_s_local"
+    )
+    assert joint["s_local_clamp"] == [4.0, 60.0]
+    assert joint["poly_stride"] == 6 and joint["rate_beta"] == 0.25
+    assert joint["init_alpha"] == 0.83 and not joint["use_exit_bias"]
+    assert "s_local_source" not in joint_command.run(baseline)["joint_config"]
     assert not (work / "models").exists()
 
 

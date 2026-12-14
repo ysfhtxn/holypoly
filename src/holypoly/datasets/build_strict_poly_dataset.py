@@ -25,8 +25,8 @@ from typing import Any
 
 import numpy as np
 
-from holypoly.core.config import load_config
-from holypoly.datasets.prepare import HEAD_POLY_VERSION, bam_records, move_bounds
+from holypoly.core.config import is_allowed_pod5_path, load_config
+from holypoly.datasets.prepare import HEAD_POLY_VERSION, MoveTable, bam_records
 from holypoly.datasets.prepare_sequence import sha256
 from holypoly.datasets.signal_metadata import signal_lengths_agree
 from holypoly.datasets.strict_poly_candidates import (
@@ -173,6 +173,7 @@ def preflight(
     if config.paths.data_root is None or config.paths.work_root is None:
         raise ValueError("configure data_root and work_root")
     data, work = config.paths.data_root.resolve(), config.paths.work_root.resolve()
+    pod5_root = config.paths.resolve_pod5_root()
     project = Path(__file__).resolve().parents[3]
     if (
         not data.is_dir()
@@ -255,6 +256,7 @@ def preflight(
         "target_split_quotas_per_length_direction": target_quotas,
         "status": "planned",
         "data_root": str(data),
+        "pod5_root": str(pod5_root) if pod5_root is not None else None,
         "work_root": str(work),
         "output_dir": str(output),
         "inputs": paths,
@@ -386,10 +388,11 @@ def _sample_sources(
                     reservoir[slot] = row
     # Interleave strata so a signal budget cannot silently consume only zero/train.
     ordered = []
-    for index in range(max((len(group) for group in groups.values()), default=0)):
-        for key in sorted(groups):
-            if index < len(groups[key]):
-                ordered.append(groups[key][index])
+    ordered_groups = [groups[key] for key in sorted(groups)]
+    for index in range(max(map(len, ordered_groups), default=0)):
+        for group in ordered_groups:
+            if index < len(group):
+                ordered.append(group[index])
     return ordered, {
         "source_rows_scanned": scanned,
         "source_prefix_limited": prefix_limited,
@@ -445,8 +448,8 @@ class SelectedMoveCollector:
         self.seen: set[str] = set()
         self.scanned = 0
 
-    def observe(self, record: Any) -> None:
-        """Apply the same direction, length, move and duplicate checks as a scan."""
+    def observe(self, record: Any) -> MoveTable | None:
+        """Check and retain selected moves, returning the table for sequence QC."""
         self.scanned += 1
         read_id = record.query_name
         if (
@@ -454,11 +457,11 @@ class SelectedMoveCollector:
             or record.is_secondary
             or record.is_supplementary
         ):
-            return
+            return None
         if read_id in self.seen:
             self.found.pop(read_id, None)
             self.errors[read_id] = "duplicate_primary_in_scanned_bam"
-            return
+            return None
         self.seen.add(read_id)
         source = self.sources[read_id]
         try:
@@ -477,28 +480,20 @@ class SelectedMoveCollector:
                 and Path(record.get_tag("fn")).name != Path(source["pod5_path"]).name
             ):
                 raise ValueError("source_bam_pod5_filename_conflict")
-            move_bounds(record, 0, record.query_length)
-            moves = np.asarray(record.get_tag("mv"), dtype=np.int64)
-            stride, trim, samples = (
-                int(moves[0]),
-                int(record.get_tag("ts")),
-                int(record.get_tag("ns")),
-            )
+            moves = MoveTable.from_record(record)
             if not signal_lengths_agree(
-                int(source["raw_signal_length"]), samples, stride
+                int(source["raw_signal_length"]), moves.samples, moves.stride
             ):
                 raise ValueError("source_bam_signal_length_conflict")
-            positions = np.repeat(trim + np.arange(len(moves) - 1) * stride, moves[1:])
-            positions = np.append(
-                positions, min(samples, trim + (len(moves) - 1) * stride)
-            )
             self.found[read_id] = {
-                "positions": positions,
+                "positions": moves.positions,
                 "mapping_quality": record.mapping_quality,
             }
             self.errors[read_id] = ""
+            return moves
         except (ValueError, KeyError, IndexError) as error:
             self.errors[read_id] = str(error)
+            return None
 
     def result(
         self,
@@ -583,13 +578,14 @@ def _load_signal(
     max_samples: int,
     *,
     reader_cache: Pod5ReaderCache | None = None,
+    pod5_root: Path | None = None,
 ) -> tuple[Any, float, Path]:
     """Read one calibrated UUID only, checking sample count BEFORE decoding."""
     import pod5
 
     path = Path(source["pod5_path"]).expanduser().resolve()
-    if not path.is_relative_to(data) or not path.is_file():
-        raise ValueError("source POD5 must exist inside data_root")
+    if not is_allowed_pod5_path(path, data, pod5_root) or not path.is_file():
+        raise ValueError("source POD5 must exist inside data_root or pod5_root")
     reader_context = (
         nullcontext(reader_cache.get(path))
         if reader_cache is not None and reader_cache.max_open_files > 0
@@ -725,6 +721,7 @@ def run(
     if not args.run:
         return summary
     output, data = Path(summary["output_dir"]), Path(summary["data_root"])
+    pod5_root = Path(summary["pod5_root"]) if summary["pod5_root"] is not None else None
     output.mkdir(parents=True, exist_ok=False)
     summary.update(
         status="building",
@@ -878,7 +875,11 @@ def run(
             if str(path) in pod5_metadata and before != pod5_metadata[str(path)]:
                 raise ValueError("POD5 changed between signal reads")
             values, fs, path = _load_signal(
-                source, data, args.max_signal_samples, reader_cache=reader_cache
+                source,
+                data,
+                args.max_signal_samples,
+                reader_cache=reader_cache,
+                pod5_root=pod5_root,
             )
             if before != _fingerprint(path):
                 raise ValueError("POD5 changed during signal read")
@@ -1186,6 +1187,7 @@ def run(
                 records,
                 source_manifest_sha256=digest,
                 data_root=data,
+                pod5_root=pod5_root,
             )
             assert len(records) == len(selected_rows)
             assert len(sequence_records) == len(sequence_rows)
