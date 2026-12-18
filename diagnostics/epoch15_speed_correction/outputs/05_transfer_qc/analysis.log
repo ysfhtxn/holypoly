@@ -1,0 +1,2 @@
+centres [{'source': 'A', 'setting': 'prefix', 'n': 688, 'median': np.float64(12.859375), 'lo': np.float64(12.6875), 'hi': np.float64(13.0)}, {'source': 'B', 'setting': 'prefix', 'n': 673, 'median': np.float64(11.71875), 'lo': np.float64(11.625), 'hi': np.float64(11.875)}, {'source': 'B', 'setting': 'legacy_train', 'n': 1400, 'median': np.float64(13.5625), 'lo': np.float64(13.390234375), 'hi': np.float64(13.78125)}]
+max absolute frame error 2.417216107630793e-05

@@ -1,0 +1,47 @@
+{
+  "start": "2026-12-15T13:44:51.609902+00:00",
+  "seed": 20261215,
+  "command": [
+    "diagnostics/epoch15_speed_correction/scripts/transfer.py",
+    "diagnostics/epoch15_speed_correction/outputs/05_transfer_qc",
+    "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/polyA2p5per-final10000-20261214-125944",
+    "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/poly0per-head-poly-v4-polyA-6000pergroup"
+  ],
+  "blocked": 76985,
+  "source_sha": "236a00ed5789ae5e51f4b152d17458afa715828bce2e960aebb2747c1fb3ba58",
+  "rules_sha": "390b05b8aab66690ab08ddb7e7e685cf76a6c4d857e3b88cb516228308418888",
+  "script_sha": "edfebafc30fba93e78571b44064174fdaa66f8c3dedbd14ba079033d7857e7fd",
+  "protocol_sha": "ca5590b7d1b4a419a401ceba30460c399b1a953cfee1c27f87b1ea4e00e417f6",
+  "provenance_sha": "c7cc9fbfd43ab85c0e56c05595743fc6121019b888fbd08aa6ac9d56daec6633",
+  "reference_sha": "22375bc10f4bd0c42ccb4514d20d0d21200f0a8012418ff459629f592fcd4c3a",
+  "schema": "construct-nominal-head-poly-v4",
+  "A": {
+    "records": 300000,
+    "bytes": 412578142,
+    "duplicate_primaries": 0,
+    "unique": 291947,
+    "bam_size": 9182858672,
+    "mtime": 1797224391448048091,
+    "calibration_n": 688,
+    "median": 12.859375,
+    "qc": 324,
+    "bam": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/inputs/polyA2p5per-final10000-20261214-125944/dorado.bam",
+    "pod": "/data/biolab-backup-hdd3/zhaoxy/raw_data/polyat_beina_20260716/pod5/polyA2p5per/pod5_pass",
+    "sha": "79170dd10c47e4d63e96f1b28bc71b3d697c81558d3c144c055f6d53d2d39ea5"
+  },
+  "B": {
+    "records": 300000,
+    "bytes": 365437107,
+    "duplicate_primaries": 0,
+    "unique": 266251,
+    "bam_size": 3692750231,
+    "mtime": 1790138726467540069,
+    "calibration_n": 673,
+    "median": 11.71875,
+    "qc": 615,
+    "bam": "/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/dorado_calls/poly0per/dorado_basecalls.bam",
+    "pod": "/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/pod5/poly0per",
+    "sha": "df5d1f19c6031304a4e6d2c0a3d1fc209d7ec7451c7e29937bb29ce4618fc7d8"
+  },
+  "end": "2026-12-15T13:45:46.877242+00:00"
+}

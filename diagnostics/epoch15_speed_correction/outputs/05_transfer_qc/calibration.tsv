@@ -1,0 +1,4 @@
+source	setting	n	median	lo	hi
+A	prefix	688	12.859375	12.6875	13.0
+B	prefix	673	11.71875	11.625	11.875
+B	legacy_train	1400	13.5625	13.390234375	13.78125

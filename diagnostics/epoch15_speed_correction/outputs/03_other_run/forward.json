@@ -1,0 +1,28 @@
+{
+  "started_utc": "2026-12-15T13:24:47.343861+00:00",
+  "finished_utc": "2026-12-15T13:26:36.607636+00:00",
+  "n": 700,
+  "successful": 700,
+  "max_discrepancy_nt": 7.052410933283682e-05,
+  "gpu": "NVIDIA GeForce RTX 3080",
+  "physical": "1",
+  "python": "3.11.14",
+  "torch": "2.9.1+cu128",
+  "cuda": "12.8",
+  "seed": 20260923,
+  "epoch": 15,
+  "checkpoint_sha": "68c84e837003e476537965ed67c29eef9bd39ed878299ce409c6d9da5327eaa7",
+  "git": "6db654cbdc8c77100b5170f4a899dbc666f33c49",
+  "bonito": "b98e6187365b57b249d829df4dae15905da4ad3f",
+  "training_acquisitions": [
+    "70899e6d44ede20607a2f820019135273318e0f6"
+  ],
+  "other_acquisitions": [
+    "8f0c3da5ffbc1e66fab9711531f882d024997872"
+  ],
+  "combined_manifest_overlap": 0,
+  "processing_sha": "2956c0a795c7061d3eafe3cdf9e8e8e029ee2f3c9485b536396a3f8cb288fb78",
+  "source_hash": "236a00ed5789ae5e51f4b152d17458afa715828bce2e960aebb2747c1fb3ba58",
+  "timing_sha": "4cc615951e87074961166c33cb2d12aa279c4b721924cd09a402a482b9282ca4",
+  "protocol_sha": "f9efd722ab46443b1693dfa06a9eefc9249de70946e3bc4ea9792e4a5559b11b"
+}

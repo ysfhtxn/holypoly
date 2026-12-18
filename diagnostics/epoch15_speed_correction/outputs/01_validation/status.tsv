@@ -1,0 +1,5 @@
+label_status	shared_status	size
+poly_present	poly_present	5984
+poly_present	zero_nt	14
+zero_nt	poly_present	18
+zero_nt	zero_nt	980

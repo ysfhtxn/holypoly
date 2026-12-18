@@ -1,0 +1,43 @@
+{
+  "start": "2026-12-15T13:53:57.548758+00:00",
+  "command": [
+    "diagnostics/epoch15_speed_correction/scripts/replay.py",
+    "diagnostics/epoch15_speed_correction/outputs/05_transfer_qc"
+  ],
+  "output": "/home/zhaoxy/workspace/holypoly/diagnostics/epoch15_speed_correction/outputs/05_transfer_qc",
+  "physical": "1",
+  "gpu": "NVIDIA GeForce RTX 3080",
+  "python": "3.11.14 (main, Oct 28 2025, 12:11:26) [Clang 20.1.4 ]",
+  "torch": "2.9.1+cu128",
+  "cuda": "12.8",
+  "git": "6db654cbdc8c77100b5170f4a899dbc666f33c49",
+  "bonito": "b98e6187365b57b249d829df4dae15905da4ad3f",
+  "scripts": {
+    "compare.py": "861500dc7165eaa1e8b0f4666183f97db180be3fcd62564a212c7b8a2e30bcf4",
+    "replay.py": "6b04c1d5c348a8e380526592c203486b984aa1d7f4cda91cf4127d6f17eb9abf",
+    "plot.py": "28e6c450b1c298aebef9edd14c4ee7bab2b4d747d8d6021318d15fc5dbce99d8",
+    "get_timing.py": "cb9b8f485c362a5c90b57f5750b65ef5ba0094c54a5d0a2beb7037bd744bbbe6",
+    "locked.py": "2502fcd1cb0371a7e8e8b85abd12c05986f06c7d8c134d48b66b85ee79fde996",
+    "transfer.py": "edfebafc30fba93e78571b44064174fdaa66f8c3dedbd14ba079033d7857e7fd",
+    "other_run.py": "2956c0a795c7061d3eafe3cdf9e8e8e029ee2f3c9485b536396a3f8cb288fb78"
+  },
+  "archive": "c7cc9fbfd43ab85c0e56c05595743fc6121019b888fbd08aa6ac9d56daec6633",
+  "protocol": "ca5590b7d1b4a419a401ceba30460c399b1a953cfee1c27f87b1ea4e00e417f6",
+  "A": {
+    "acquisitions": [
+      "70899e6d44ede20607a2f820019135273318e0f6"
+    ],
+    "sha": "79170dd10c47e4d63e96f1b28bc71b3d697c81558d3c144c055f6d53d2d39ea5"
+  },
+  "B": {
+    "acquisitions": [
+      "8f0c3da5ffbc1e66fab9711531f882d024997872"
+    ],
+    "sha": "df5d1f19c6031304a4e6d2c0a3d1fc209d7ec7451c7e29937bb29ce4618fc7d8"
+  },
+  "n": 1780,
+  "success": 1776,
+  "max_diff_old_nt": 2.842170943040401e-14,
+  "peak_allocated": 2239992832,
+  "end": "2026-12-15T13:55:38.697604+00:00"
+}

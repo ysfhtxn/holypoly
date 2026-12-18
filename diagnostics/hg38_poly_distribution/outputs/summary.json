@@ -1,0 +1,52 @@
+{
+  "reference_filename": "hg38.fa",
+  "reference_file_size_bytes": 3273481150,
+  "reference_file_mtime_utc": "2025-02-27T09:55:03.151493+00:00",
+  "scan_started_at_utc": "2026-12-03T03:20:10.661469+00:00",
+  "scan_elapsed_seconds": 30.784,
+  "record_count": 455,
+  "sequence_bases": 3209286105,
+  "A_bases": 898285419,
+  "T_bases": 900967885,
+  "ambiguous_bases": 159970322,
+  "candidate_rules": {
+    "max_interruption_nt": 2,
+    "min_target_nt": 10,
+    "min_target_fraction": 0.8,
+    "length_nt": "span from first through last target base"
+  },
+  "distributions": {
+    "exact_polyA_count": {
+      "run_count": 601521561,
+      "runs_ge_10_nt": 521651,
+      "runs_ge_20_nt": 88618,
+      "runs_ge_50_nt": 168,
+      "max_length_nt": 72,
+      "total_span_nt": 898285419
+    },
+    "exact_polyT_count": {
+      "run_count": 601616812,
+      "runs_ge_10_nt": 524925,
+      "runs_ge_20_nt": 89372,
+      "runs_ge_50_nt": 152,
+      "max_length_nt": 90,
+      "total_span_nt": 900967885
+    },
+    "candidate_polyA_count": {
+      "run_count": 929737,
+      "runs_ge_10_nt": 929737,
+      "runs_ge_20_nt": 329191,
+      "runs_ge_50_nt": 9214,
+      "max_length_nt": 238,
+      "total_span_nt": 17785867
+    },
+    "candidate_polyT_count": {
+      "run_count": 934684,
+      "runs_ge_10_nt": 934684,
+      "runs_ge_20_nt": 331755,
+      "runs_ge_50_nt": 9487,
+      "max_length_nt": 415,
+      "total_span_nt": 17906810
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "start": "2026-12-15T17:57:10.262800+00:00",
+  "end": "2026-12-15T17:57:13.590100+00:00",
+  "script": "570f802cea9ddf3c97d11170861288e0d299b5a00b5d333ab9caf5466d0849f9",
+  "config": "5f68ad30526df96a4020e1a4e5b65ee4924611d0fbd2105bb216ab3da3315a46",
+  "inputs": "d4a16d5f3b979df74007a7059e69b989767436951495b035f45f4a78115662f8",
+  "table": "4acc8fa6eb556ad8307884bffccfcda224d7cf1f4cea869cc3457c6d19d2f262",
+  "bands": {
+    "pa": {
+      "center": 56.869232177734375,
+      "scale": 4.298920138549804,
+      "n": 281
+    },
+    "relative": {
+      "center": 1.447109243229355,
+      "scale": 0.3287278312458792,
+      "n": 281
+    }
+  },
+  "widths": [
+    2.5,
+    3.0,
+    3.5
+  ],
+  "min_ms": 8.0,
+  "command": [
+    "levels_p0.py",
+    "../outputs",
+    "outputs",
+    "tables"
+  ]
+}

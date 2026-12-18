@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "/home/zhaoxy/workspace/holypoly/diagnostics/epoch15_speed_correction/scripts/centres.py", line 111, in <module>
+    main()
+  File "/home/zhaoxy/workspace/holypoly/diagnostics/epoch15_speed_correction/scripts/centres.py", line 83, in main
+    assert len(train) == 55990 and train.s_local.median() == 11.9375
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError

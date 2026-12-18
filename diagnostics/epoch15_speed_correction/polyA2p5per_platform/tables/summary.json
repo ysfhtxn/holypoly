@@ -1,0 +1,25 @@
+{
+  "start": "2026-12-15T17:29:14.727258+00:00",
+  "end": "2026-12-15T17:29:18.741056+00:00",
+  "hash": "1c921f6b6b8db297c2b74adacaa21de3ffe663762bbf03d443f7f76c53ef7279",
+  "settings": "036b3db49af35267b7b350c963b5eed65f85a0b893c624d4be9b8f9ba7172541",
+  "details": "aa254b4b56a0f783675092e95da0d758cfe367fd88a49df3e751f74a431aadc2",
+  "threshold": 184.34782608695653,
+  "positive": 1800,
+  "calibration": 281,
+  "counts": {
+    "cross_head": 761,
+    "review": 652,
+    "multiple": 234,
+    "stable_edge_unknown": 186,
+    "weak": 167,
+    "absent": 91,
+    "stable_two_sided": 9
+  },
+  "timing": {
+    "ok": 2099,
+    "insufficient_valid_windows": 1
+  },
+  "primary": 194,
+  "extended": 671
+}

@@ -1,0 +1,25 @@
+2026-12-15T17:24:21.668578+00:00 loaded {'frozen': 74524097, 'trainable': 5138953, 'total': 79663050} NVIDIA GeForce RTX 3080
+/home/zhaoxy/workspace/holypoly/src/bonito/.venv/lib/python3.11/site-packages/torch/nn/attention/flex_attention.py:1687: UserWarning: flex_attention called without torch.compile() - this will use an unfused implementation that materializes the full scores matrix instead of generating a fused kernel.
+
+SOLUTION: Use torch.compile(flex_attention)(...)
+
+If you want to debug your score_mod/mask_mod, you can set:
+torch.nn.attention.flex_attention._FLEX_ATTENTION_DISABLE_COMPILE_DEBUG = True
+
+This will allow you to use print statements or breakpoints. Note: This doesn't work with the backwards pass and may produce incorrect results.
+  _warn_once(
+2026-12-15T17:24:23.202751+00:00 0 valid 4
+2026-12-15T17:24:43.449831+00:00 200 valid 204
+2026-12-15T17:25:03.555901+00:00 400 valid 404
+2026-12-15T17:25:23.694249+00:00 600 valid 604
+2026-12-15T17:25:43.965715+00:00 800 valid 804
+2026-12-15T17:26:04.282709+00:00 1000 valid 1004
+2026-12-15T17:26:24.355723+00:00 1200 valid 1204
+2026-12-15T17:26:44.758120+00:00 1400 valid 1404
+2026-12-15T17:27:05.025175+00:00 1600 valid 1604
+2026-12-15T17:27:25.424956+00:00 1800 valid 1804
+2026-12-15T17:27:45.641414+00:00 2000 valid 2004
+2026-12-15T17:28:06.043648+00:00 2200 valid 2204
+2026-12-15T17:28:26.213807+00:00 2400 valid 2404
+2026-12-15T17:28:46.739905+00:00 2600 valid 2603
+{'start': '2026-12-15T17:24:16.674155+00:00', 'command': ['diagnostics/epoch15_speed_correction/polyA2p5per_platform/scripts/forward.py', '/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/epoch15-polyA2p5per-platform-v1-20261216'], 'physical': '0', 'gpu': 'NVIDIA GeForce RTX 3080', 'cuda': '12.8', 'python': '3.11.14 (main, Oct 28 2025, 12:11:26) [Clang 20.1.4 ]', 'torch': '2.9.1+cu128', 'git': '6db654cbdc8c77100b5170f4a899dbc666f33c49', 'bonito': 'b98e6187365b57b249d829df4dae15905da4ad3f', 'checkpoint': '68c84e837003e476537965ed67c29eef9bd39ed878299ce409c6d9da5327eaa7', 'epoch': 15, 'seed': 20260923, 'script': 'e3f5f411df2dc4b0908172c923da2109028da32d07816515d5a965cfeaa9661e', 'replay': '6b04c1d5c348a8e380526592c203486b984aa1d7f4cda91cf4127d6f17eb9abf', 'batch': 4, 'evidence': 'dedc5e4718c85ebce7cda666fbf39cde96b17771eab5a62f0049fd574ba3a6b3', 'n': 2800, 'valid': 2799, 'peak_allocated': 816611840, 'predictions': 'e360ea1c68f63f16034e8550508d5ff8091716b884548b7a2ce733c61a7fd125', 'frames': 'b995c861ef0dee6d69dfee460bc6f25340d12745f9c4c50f5ef6dc27765b2518', 'end': '2026-12-15T17:29:06.700154+00:00'}

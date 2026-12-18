@@ -1,0 +1,14 @@
+{
+  "window_bases": 96,
+  "window_count": 4,
+  "gap_bases": 24,
+  "min_valid_windows": 2,
+  "min_mean_q": 15.0,
+  "max_homopolymer_bases": 6,
+  "max_base_fraction": 0.7,
+  "min_entropy_bits": 1.2,
+  "min_target_bases": 10,
+  "max_interruption_bases": 2,
+  "min_target_fraction": 0.8,
+  "end_margin_bases": 100
+}

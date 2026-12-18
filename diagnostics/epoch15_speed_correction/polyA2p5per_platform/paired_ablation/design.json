@@ -1,0 +1,58 @@
+{
+  "source": "polyA2p5per",
+  "epoch": 15,
+  "width": 12000,
+  "token": 12,
+  "stride": 6,
+  "s0": 11.9375,
+  "seeds": [
+    20261217,
+    20261218,
+    20261219,
+    20261220,
+    20261221
+  ],
+  "arms": {
+    "A": [
+      false,
+      false
+    ],
+    "B": [
+      true,
+      false
+    ],
+    "C": [
+      false,
+      true
+    ],
+    "D": [
+      true,
+      true
+    ]
+  },
+  "selection": 20261216,
+  "nt": [
+    0,
+    20,
+    40,
+    60,
+    80,
+    100,
+    150
+  ],
+  "n_train": 256,
+  "n_validation": 100,
+  "seq_validation": 100,
+  "epochs": 2,
+  "batch": 8,
+  "steps": 448,
+  "near": 40,
+  "lr": {
+    "poly_heads": 0.000125,
+    "encoder_tail": 0.00000125
+  },
+  "cap_gib": 4,
+  "challenge_file": 13,
+  "draws": 2000,
+  "bootstrap_seed": 20261222
+}

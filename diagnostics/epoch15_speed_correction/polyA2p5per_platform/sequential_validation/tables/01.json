@@ -1,0 +1,10 @@
+{
+  "start": "2026-12-16T02:39:57.101900+00:00",
+  "end": "2026-12-16T02:39:57.571250+00:00",
+  "script": "ea4178e51fb19cfa9079bd6ce22845e96995cd5cea787aab4cb53f1adbfa5373",
+  "holdout": "4ad4ba032fcdfd87eafbe4ca409b9c62a36f4b58995deb7e4f719dc6182c55c8",
+  "tables": {
+    "01_paired.tsv": "958af30fc193c3ab330ed8bb3ffea4ca280b5aa1d13ed4e8a7a72fa6b70577ef",
+    "01_coverage.tsv": "1d78bd9c67b7258d2f5b48b6ce752170ac9bff9f0692c8eef4d0739c8b498757"
+  }
+}

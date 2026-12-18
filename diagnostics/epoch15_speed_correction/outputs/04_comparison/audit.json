@@ -1,0 +1,28 @@
+{
+  "started": "2026-12-15T13:26:43.952811+00:00",
+  "finished": "2026-12-15T13:26:49.636630+00:00",
+  "command": [
+    "diagnostics/epoch15_speed_correction/scripts/compare.py",
+    "diagnostics/epoch15_speed_correction/outputs",
+    "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/head-free-qc-gated-polyA2p5per-final10000-20261214-125944-s-local-valid/resume-20261215-113206-2010561/test-best-validation"
+  ],
+  "seed": 20261215,
+  "draws": 2000,
+  "numpy": "2.4.6",
+  "pandas": "3.0.6",
+  "s0": 11.9375,
+  "clamp": [
+    4.0,
+    60.0
+  ],
+  "replay_max_difference": 0.0,
+  "checkpoint_sha": "68c84e837003e476537965ed67c29eef9bd39ed878299ce409c6d9da5327eaa7",
+  "source": {
+    "compare.py": "861500dc7165eaa1e8b0f4666183f97db180be3fcd62564a212c7b8a2e30bcf4",
+    "locked.py": "2502fcd1cb0371a7e8e8b85abd12c05986f06c7d8c134d48b66b85ee79fde996",
+    "PROTOCOL.md": "f9efd722ab46443b1693dfa06a9eefc9249de70946e3bc4ea9792e4a5559b11b",
+    "predictions.tsv": "ceee729189da8e4f67790aeccac2bf7c42d501b5cd424ba1ff6fd01e7822a316",
+    "summary.json": "a4ea31e25e602382c3a4d4e12352bd9b0cbbebb5e12d56295a851f150e78b7f4",
+    "forward.tsv": "8bb8093ab8cd394e92ff2e6999cfb93b7a9c9897d069f59feb87b6105c970f28"
+  }
+}

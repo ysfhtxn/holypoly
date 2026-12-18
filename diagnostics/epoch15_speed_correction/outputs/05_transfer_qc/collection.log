@@ -1,0 +1,29 @@
+prefix 300000 bytes 412578142 old 0 heap 11200
+2026-12-15T13:44:58.717233+00:00 A 800 queued
+2026-12-15T13:44:59.762443+00:00 A 1000 queued
+2026-12-15T13:45:00.890112+00:00 A 1200 queued
+2026-12-15T13:45:02.052410+00:00 A 1400 queued
+raw counts A Counter({100: 120, 20: 120, 0: 120, 80: 120, 60: 120, 150: 120, 40: 120}) rejections 424
+2026-12-15T13:45:02.898996+00:00 A 0 of 720 reviewed
+2026-12-15T13:45:02.899514+00:00 A 200 of 720 reviewed
+2026-12-15T13:45:06.493752+00:00 A 400 of 720 reviewed
+2026-12-15T13:45:11.374092+00:00 A 600 of 720 reviewed
+A {'records': 300000, 'bytes': 412578142, 'duplicate_primaries': 0, 'unique': 291947, 'bam_size': 9182858672, 'mtime': 1797224391448048091, 'calibration_n': 688, 'median': 12.859375, 'qc': 324, 'bam': '/data/biolab-backup-hdd3/zhaoxy/holypoly_work/inputs/polyA2p5per-final10000-20261214-125944/dorado.bam', 'pod': '/data/biolab-backup-hdd3/zhaoxy/raw_data/polyat_beina_20260716/pod5/polyA2p5per/pod5_pass'}
+prefix 300000 bytes 365437107 old 700 heap 11200
+2026-12-15T13:45:19.886325+00:00 B 800 queued
+2026-12-15T13:45:20.926108+00:00 B 1000 queued
+2026-12-15T13:45:21.881641+00:00 B 1200 queued
+2026-12-15T13:45:22.830547+00:00 B 1400 queued
+2026-12-15T13:45:26.228228+00:00 B 1600 queued
+2026-12-15T13:45:29.444121+00:00 B 1800 queued
+2026-12-15T13:45:33.225073+00:00 B 2000 queued
+2026-12-15T13:45:37.330463+00:00 B 2200 queued
+raw counts B Counter({0: 120, 100: 120, 60: 120, 20: 120, 80: 120, 40: 120, 150: 120}) rejections 730
+2026-12-15T13:45:38.095273+00:00 B 0 of 1320 reviewed
+2026-12-15T13:45:38.096178+00:00 B 200 of 1320 reviewed
+2026-12-15T13:45:38.097311+00:00 B 400 of 1320 reviewed
+2026-12-15T13:45:38.098333+00:00 B 600 of 1320 reviewed
+2026-12-15T13:45:38.099385+00:00 B 800 of 1320 reviewed
+2026-12-15T13:45:40.266885+00:00 B 1000 of 1320 reviewed
+2026-12-15T13:45:43.986209+00:00 B 1200 of 1320 reviewed
+B {'records': 300000, 'bytes': 365437107, 'duplicate_primaries': 0, 'unique': 266251, 'bam_size': 3692750231, 'mtime': 1790138726467540069, 'calibration_n': 673, 'median': 11.71875, 'qc': 615, 'bam': '/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/dorado_calls/poly0per/dorado_basecalls.bam', 'pod': '/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/pod5/poly0per'}

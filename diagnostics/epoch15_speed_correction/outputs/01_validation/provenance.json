@@ -1,0 +1,137 @@
+{
+  "started": "2026-12-15T12:34:21.131779+00:00",
+  "run": "head-free-qc-gated-polyA2p5per-final10000-20261214-125944-s-local-valid",
+  "files": {
+    "length_manifest": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/polyA2p5per-final10000-20261214-125944-s-local-valid/manifest.tsv",
+    "sequence_manifest": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/polyA2p5per-final10000-20261214-125944-s-local-valid/sequence_manifest.tsv",
+    "model_config": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/models/bonito-v5/config.toml",
+    "checkpoint": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/models/head-free-qc-gated-polyA2p5per-final10000-20261214-125944-s-local-valid/heads.epoch_0015.pt",
+    "bonito_weights": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/models/bonito-v5/weights_1.tar",
+    "selection": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/head-free-qc-gated-polyA2p5per-final10000-20261214-125944-s-local-valid/best_checkpoint.json",
+    "run_summary": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/head-free-qc-gated-polyA2p5per-final10000-20261214-125944-s-local-valid/run_summary.json"
+  },
+  "sha256": {
+    "length_manifest": "c9ef1d519c73d7f4af879fafbffc5fff17c5d56c7d4863b76dba8d8d717f5e1b",
+    "sequence_manifest": "6e55d5275cee20bbbf3e5278daeb7000571a23461fc571a06d7a01ad7a4dbd0a",
+    "model_config": "2c5f26216698179ae19e556abd7ce359c0d1cb8539abbb4849e11132f03a40e9",
+    "checkpoint": "68c84e837003e476537965ed67c29eef9bd39ed878299ce409c6d9da5327eaa7",
+    "bonito_weights": "24ad812deb19accfc3ec0e0f4edcaccc1a816d614eec436af424740387d7a963",
+    "selection": "991f8cd1e337642864d544fa6dd8cdd241f8241b7bee268aa5d3fcba15ce5f67",
+    "run_summary": "981c64f1dc9b343773915e0a593e85014bb4023d7812bce2fb6fea53d3bb7df1"
+  },
+  "git": "6db654cbdc8c77100b5170f4a899dbc666f33c49",
+  "bonito": "b98e6187365b57b249d829df4dae15905da4ad3f",
+  "epoch": 15,
+  "global_step": 38500,
+  "python": "3.11.14 (main, Oct 28 2025, 12:11:26) [Clang 20.1.4 ]",
+  "torch": "2.9.1+cu128",
+  "cuda": "12.8",
+  "gpu": "NVIDIA GeForce RTX 3080",
+  "physical": "1",
+  "batch": 16,
+  "head": {
+    "length_head_mode": "sum",
+    "hidden_features": 128,
+    "dropout": 0.0,
+    "head_type": "tcn",
+    "tcn_length_sum_scale": 0.001,
+    "tcn_length_features": "sum_mean_duration",
+    "length_head_type": "gated_rate_integral",
+    "poly_stride": 6,
+    "rate_beta": 0.25,
+    "init_alpha": 0.83,
+    "use_exit_bias": false,
+    "b_exit_max": 10.0,
+    "s_local_clamp": [
+      4.0,
+      60.0
+    ]
+  },
+  "scalars": {
+    "alpha": 0.8944130539894104,
+    "b_exit": 0.0
+  },
+  "random_seed": 20260923,
+  "joint_config": {
+    "schema": "reference-head-joint-v1",
+    "length_manifest": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/polyA2p5per-final10000-20261214-125944-s-local-valid/manifest.tsv",
+    "length_manifest_sha256": "c9ef1d519c73d7f4af879fafbffc5fff17c5d56c7d4863b76dba8d8d717f5e1b",
+    "sequence_manifest": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/polyA2p5per-final10000-20261214-125944-s-local-valid/sequence_manifest.tsv",
+    "sequence_manifest_sha256": "6e55d5275cee20bbbf3e5278daeb7000571a23461fc571a06d7a01ad7a4dbd0a",
+    "reference_sha256": "22375bc10f4bd0c42ccb4514d20d0d21200f0a8012418ff459629f592fcd4c3a",
+    "model_dir": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/models/bonito-v5",
+    "model_config_sha256": "2c5f26216698179ae19e556abd7ce359c0d1cb8539abbb4849e11132f03a40e9",
+    "unfreeze_last_layers": 1,
+    "head_learning_rate": 0.001,
+    "encoder_learning_rate": 1e-05,
+    "lambda_basecall": 0.1,
+    "sequence_batch_size": 1,
+    "length_batch_size": 16,
+    "chunk_size_samples": 12000,
+    "weight_decay": 0.0,
+    "gradient_clip_norm": 2.0,
+    "random_seed": 20260923,
+    "basecall_loss": "bonito_native_ctc_crf",
+    "sequence_label_source": "reference_head_exact_match",
+    "boundary_source": "dorado_moves_provisional",
+    "crf_frozen": true,
+    "head_type": "tcn",
+    "tcn_length_sum_scale": 0.001,
+    "tcn_length_features": "sum_mean_duration",
+    "length_head_type": "gated_rate_integral",
+    "poly_stride": 6,
+    "rate_beta": 0.25,
+    "init_alpha": 0.83,
+    "use_exit_bias": false,
+    "b_exit_max": 10.0,
+    "s_local_clamp": [
+      4.0,
+      60.0
+    ],
+    "s_local_source": "manifest_s_local",
+    "status_supervision": "construct_nominal_weak_supervision",
+    "status_target_source": "v4_manifest_label_status",
+    "status_classes": [
+      "poly_present",
+      "zero_nt",
+      "failure"
+    ],
+    "status_class_balance": "none",
+    "status_train_counts": {
+      "zero_nt": 7996,
+      "poly_present": 47994
+    },
+    "location_supervision": false
+  },
+  "loss": {
+    "lambda_location": 0.0,
+    "lambda_length": 1.0,
+    "lambda_status": 1.0,
+    "length_loss": "huber",
+    "huber_delta_nt": 10.0,
+    "zero_nt_length_weight": 1.0
+  },
+  "standardisation": {
+    "standardise": 1,
+    "mean": 93.69239463939118,
+    "stdev": 23.506745239082388
+  },
+  "manifest_schema": "construct-nominal-head-poly-v4",
+  "params": {
+    "frozen": 79663050,
+    "trainable": 0,
+    "total": 79663050
+  },
+  "order_sha256": "69e9632499dee7c6ec2041a74d23ef5f7e9dbecaf14ee5aeec0a9efed989d86b",
+  "selection_mae": 8.567195841438345,
+  "split": "validation",
+  "command": [
+    "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/epoch15-speed-integral-20261215-1225utc/infer.py",
+    "head-free-qc-gated-polyA2p5per-final10000-20261214-125944-s-local-valid",
+    "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/epoch15-speed-integral-20261215-1225utc"
+  ],
+  "labels": "construct_nominal_weak_supervision",
+  "coordinates": "raw samples, 0-based half-open",
+  "output": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/epoch15-speed-integral-20261215-1225utc",
+  "signal_samples": 98642136
+}

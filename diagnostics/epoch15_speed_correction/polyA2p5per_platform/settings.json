@@ -1,0 +1,14 @@
+{
+  "files": [6,8,10,12],
+  "calibration": 6,
+  "prefix": 60000,
+  "per_group": 100,
+  "seed": 20261216,
+  "max_signal_samples": 120000,
+  "workers": 4,
+  "lengths": [0,20,40,60,80,100,150],
+  "batch": 4,
+  "long_quantile": 0.9,
+  "bootstrap": 2000,
+  "guard_ms": [5,10]
+}

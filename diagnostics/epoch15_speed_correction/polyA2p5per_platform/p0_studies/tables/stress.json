@@ -1,0 +1,27 @@
+{
+  "start": "2026-12-15T17:58:58.016998+00:00",
+  "end": "2026-12-15T17:58:59.670515+00:00",
+  "config": {
+    "seed": 20261216,
+    "fs": 5000,
+    "repeats": 100,
+    "plateau_ms": 80,
+    "base_sd": 0.07,
+    "duration_ms": [
+      2,
+      4,
+      8,
+      12
+    ],
+    "amplitudes": [
+      0.3,
+      0.6,
+      1.0
+    ]
+  },
+  "script": "a3a19babcbbf75ebef62cf9b309c756d097f6ecb2f08c977834e9b7ed5cc92d4",
+  "design": "db51c6969d46df1b1ffee6a59229bc8fe332e28e4ea392694dee2d0f266e518e",
+  "detector": "390b05b8aab66690ab08ddb7e7e685cf76a6c4d857e3b88cb516228308418888",
+  "morphology": "07efaff8286720d239e56424ac8e38e9bda70799feb7c0b18698e0b7d67f7e59",
+  "table": "90f9e03628bfb69bdbedfd315f4a597aa87627c8bbbbbafeac558ecb3f05d477"
+}

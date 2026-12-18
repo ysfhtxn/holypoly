@@ -1,0 +1,167 @@
+{
+  "origin": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/results/training_evaluation/epoch15-speed-integral-20261215-1225utc",
+  "archive": "diagnostics/epoch15_speed_correction/outputs/01_validation",
+  "files": {
+    "PROTOCOL.md": {
+      "size": 3315,
+      "mtime": 1797339074483999995,
+      "sha256": "6bce2f65088d43d98b2782b61d4deaf943fe10cdf84e74032a4a9b4afdc831c5"
+    },
+    "REPORT.md": {
+      "size": 9372,
+      "mtime": 1797340043988174085,
+      "sha256": "5402116352c972b33bb60871c4f6e0cb603c19df0054df896f9be1ceafd01ee6"
+    },
+    "analysis_check.json": {
+      "size": 1201,
+      "mtime": 1797339086233114857,
+      "sha256": "6ddaf4869c3030a6dc76306663d7472aba7c24cc668f2d045ec7598dc43d56f3"
+    },
+    "analyze.log": {
+      "size": 1517,
+      "mtime": 1797339086233114857,
+      "sha256": "f76da52c7e91b345826ea475a6db2100c458529c46bdeb60827977f6eb49b6d7"
+    },
+    "analyze.py": {
+      "size": 20111,
+      "mtime": 1797339074512000270,
+      "sha256": "88bcd1a3fbfe417be5f4cd9eaeb81188bbfe24cd017cf2a0afc0535fa7bb6581"
+    },
+    "by_file.tsv": {
+      "size": 130824,
+      "mtime": 1797339086229114819,
+      "sha256": "d43876daa02d6251b350dea42270ca0c50d836859a59a6ce700dbc7aac8d059d"
+    },
+    "cache/mpl/fontlist-v3.11.0.json": {
+      "size": 1370997,
+      "mtime": 1797340047181198633,
+      "sha256": "209d40dbc115e52e7ceea2a32de188d17615614055100ffe7c425f8448a67b0b"
+    },
+    "check.py": {
+      "size": 4920,
+      "mtime": 1797340044005174216,
+      "sha256": "ba9c55581749e46afee02019ab8f9dd826994eb28c05f4bb8c09a0bedcae2174"
+    },
+    "dispersion.pdf": {
+      "size": 34554,
+      "mtime": 1797340051780233978,
+      "sha256": "9ae5775cf48eca3aebc74aebf2bbe89e9234d87637d35298bee376276189085c"
+    },
+    "dispersion.png": {
+      "size": 115267,
+      "mtime": 1797340052024235853,
+      "sha256": "bfbf3f54172b3c01157f9ee6bc12a27fcd68327d32a085945b713839d5e0edfe"
+    },
+    "frames.npz": {
+      "size": 241434,
+      "mtime": 1797338440306234779,
+      "sha256": "8120f5ffcc907e3c013f7500d0c3f11372a03823dcda9b674c7dd9b4f834a2d3"
+    },
+    "infer.log": {
+      "size": 2088,
+      "mtime": 1797338440307234795,
+      "sha256": "dceb85095bc56a963bb59ea052d5b101ba72ed663a52153c936b5734c67c938d"
+    },
+    "infer.py": {
+      "size": 12204,
+      "mtime": 1797338059945535452,
+      "sha256": "05dfd529cce52942841978a2313820de60f9e14cc5d597ba3872ce575cf315e7"
+    },
+    "inference_check.json": {
+      "size": 322,
+      "mtime": 1797338440307234795,
+      "sha256": "a2dd8bd47d2bbe96ee19cd6e8c93ceaeb0d2e64a3310694e552cf02830f97f66"
+    },
+    "integral_contrasts.pdf": {
+      "size": 77872,
+      "mtime": 1797340050079220907,
+      "sha256": "746f63b85f0836edcac52c1b131a475cc613380a8f3c176e87323f18facc1dd9"
+    },
+    "integral_contrasts.png": {
+      "size": 319517,
+      "mtime": 1797340049490216381,
+      "sha256": "d187e15c291d9bcd59b76433e06bc9bde7ed790d2a5380318f4393c4d48862e7"
+    },
+    "integral_summary.tsv": {
+      "size": 69737,
+      "mtime": 1797339078777042043,
+      "sha256": "2534858d0190d4a97197d1b8bad44b9e3a5128fad680b92d609b099e73bbf8a4"
+    },
+    "matched_contrasts.tsv": {
+      "size": 3453,
+      "mtime": 1797339079393048068,
+      "sha256": "3c247de1448dd08a3d676c7719e8327360964d96cdc94cdd2484908bfb0df23a"
+    },
+    "metrics.tsv": {
+      "size": 22881,
+      "mtime": 1797339086208114614,
+      "sha256": "a759fb1098a743d4938abc018d7f84970bd70a93b3f8abcb0045382610a1f030"
+    },
+    "paired_ci.tsv": {
+      "size": 19925,
+      "mtime": 1797339086210114633,
+      "sha256": "4b240d251ff31ce78e11e329f8ebf853b5b9f2bc8e44a15b0ed61792a28b3291"
+    },
+    "pairs.tsv": {
+      "size": 483198,
+      "mtime": 1797339079388048019,
+      "sha256": "4facb7d570e95d95ff5bfad979893b1795d4ffb69b40ea0c4ed700ad128cf911"
+    },
+    "plot.log": {
+      "size": 0,
+      "mtime": 1797340044020174331,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "plot.py": {
+      "size": 6935,
+      "mtime": 1797339074508000231,
+      "sha256": "ca7cc649315c5b0849c55ff4920d6de34572c2a92a53dcf51ca033724ab09cfb"
+    },
+    "provenance.json": {
+      "size": 5937,
+      "mtime": 1797338066618578222,
+      "sha256": "c7cc9fbfd43ab85c0e56c05595743fc6121019b888fbd08aa6ac9d56daec6633"
+    },
+    "reads.tsv": {
+      "size": 7881012,
+      "mtime": 1797339078407038422,
+      "sha256": "b2a432dbbad20fcda41c9a9b33aeeabb922a337d4530e49564641a371a5497c9"
+    },
+    "run.sh": {
+      "size": 921,
+      "mtime": 1797338059913535247,
+      "sha256": "75447046367e469e26d00fccd3cc4aabd71a620d812a0668637910758560b650"
+    },
+    "shortlist_check.json": {
+      "size": 819,
+      "mtime": 1797340051211229606,
+      "sha256": "3e1352064e746b474da9cb62cad388515001d951b03010bfa2fad3389c95e6f7"
+    },
+    "speed_effects.pdf": {
+      "size": 38977,
+      "mtime": 1797340048687210209,
+      "sha256": "02afa7d663bd1060bd4473057fed366d008cd518c51b9cfca4a1c78f1e4f2dd3"
+    },
+    "speed_effects.png": {
+      "size": 168862,
+      "mtime": 1797340048131205936,
+      "sha256": "d89e87651f2039a4b1cbbd619fc9e8b5d1d12b7c66a12155dfdb297dfe8c43a6"
+    },
+    "speed_quartiles.tsv": {
+      "size": 75699,
+      "mtime": 1797339086218114711,
+      "sha256": "e1fe76336525315d8f9e298fee16c75effea3267f7ee8ca0b9141335658a6621"
+    },
+    "status.tsv": {
+      "size": 131,
+      "mtime": 1797339086233114857,
+      "sha256": "f9ff37c46cf2f5c9d67bde41bb5af79d325cfd071613b59f862372d48da325b4"
+    },
+    "validation.tsv": {
+      "size": 1892367,
+      "mtime": 1797338440126231915,
+      "sha256": "22a8f33d0a3ddc5d4850116594dd0de7e8407176e5c9fcebc14ba3052126e2ea"
+    }
+  },
+  "verified_utc": "2026-12-15T13:17:30.155388+00:00"
+}

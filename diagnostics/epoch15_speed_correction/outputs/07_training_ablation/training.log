@@ -1,0 +1,19 @@
+2026-12-15T13:56:18.025235+00:00 loaded {'frozen': 74524097, 'trainable': 5138953, 'total': 79663050} NVIDIA GeForce RTX 3080
+selected 448 504 448 rates {'poly_heads': 0.000125, 'encoder_tail': 1.25e-06}
+/home/zhaoxy/workspace/holypoly/src/bonito/.venv/lib/python3.11/site-packages/torch/nn/attention/flex_attention.py:1687: UserWarning: flex_attention called without torch.compile() - this will use an unfused implementation that materializes the full scores matrix instead of generating a fused kernel.
+
+SOLUTION: Use torch.compile(flex_attention)(...)
+
+If you want to debug your score_mod/mask_mod, you can set:
+torch.nn.attention.flex_attention._FLEX_ATTENTION_DISABLE_COMPILE_DEBUG = True
+
+This will allow you to use print statements or breakpoints. Note: This doesn't work with the backwards pass and may produce incorrect results.
+  _warn_once(
+2026-12-15T13:57:03.481325+00:00 0 epoch15 {'original': {'A': 9.34, 'B': 24.582}, 'half': {'A': 8.794, 'B': 23.93}, 'stable': {'A': 8.851, 'B': 23.775}}
+Traceback (most recent call last):
+  File "/home/zhaoxy/workspace/holypoly/diagnostics/epoch15_speed_correction/scripts/ablate.py", line 374, in <module>
+    main()
+  File "/home/zhaoxy/workspace/holypoly/diagnostics/epoch15_speed_correction/scripts/ablate.py", line 281, in main
+    assert diff < 0.001
+           ^^^^^^^^^^^^
+AssertionError

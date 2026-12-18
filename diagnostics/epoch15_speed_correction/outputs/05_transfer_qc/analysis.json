@@ -1,0 +1,23 @@
+{
+  "start": "2026-12-15T14:19:22.699788+00:00",
+  "end": "2026-12-15T14:19:27.069305+00:00",
+  "script": "3cbe72d79ffa86215e9fd11f69cdf83d3e97dee6771ca1e85db381001e10963a",
+  "seed": 20261215,
+  "draws": 2000,
+  "command": [
+    "diagnostics/epoch15_speed_correction/scripts/analysis.py",
+    "diagnostics/epoch15_speed_correction/outputs/05_transfer_qc"
+  ],
+  "numpy": "2.4.6",
+  "pandas": "3.0.6",
+  "max_frame_error": 2.417216107630793e-05,
+  "frames": "dc3765dc7d6bf815f9ab0ef7eb75ec3295ac0e23daff7946eb66318c48aeb487",
+  "inputs": {
+    "A_audit.tsv": "79170dd10c47e4d63e96f1b28bc71b3d697c81558d3c144c055f6d53d2d39ea5",
+    "B_audit.tsv": "df5d1f19c6031304a4e6d2c0a3d1fc209d7ec7451c7e29937bb29ce4618fc7d8",
+    "forward.tsv": "e62fd621a38f36e0955623291c9486d75cdc510aabd77752158d05aeb8806aa1",
+    "centres.json": "807f0285619c6759a62f5352f046e30baaa5413db3dbd772b29479a8ad1eefa7",
+    "collection.json": "741f298f25f977f5fd746d15838796dd677f94216ec1225b2baf75d2d20b229d",
+    "B_time.tsv": "ef27f5c33772c17bfbd0ef419485367b3b07fafd8e36b9ad8c40954eed19514d"
+  }
+}

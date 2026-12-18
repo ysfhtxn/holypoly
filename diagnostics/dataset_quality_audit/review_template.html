@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>Dataset quality review</title>
+<style>body{font:15px sans-serif;margin:24px;color:#1e293b}article{border:1px solid #cbd5e1;padding:12px;margin:14px 0}img{width:100%}input.notes{width:65%}button{padding:10px}header{position:sticky;top:0;background:white;padding:12px;border-bottom:1px solid #cbd5e1}</style>
+<header><strong>分层信号复核</strong>　复核人 <input id="reviewer"> <button onclick="download()">导出复核 TSV</button></header>
+<p>这是信号适用性审计，不能认证逐 read 长度。优先看图再展开标称组与自动证据；可信也不等于标称长度已验证。低波动的 Poly 不因方差小而被判坏。</p>
+<p>绿区：原候选；橙线：provisional head 边界；三图依次为完整 read、head 边界局部、候选。跳变可能是正常分子内容变化，不能直接认定接头。浏览器不自动保存，结束后导出 TSV，作为分析命令的 --annotations 输入。</p>
+__CARDS__
+<script>
+function download(){
+ const reviewer=document.querySelector('#reviewer').value.trim();
+ if(!reviewer){alert('请填写复核人');return;}
+ const clean=s=>s.replace(/[\t\r\n]/g,' ');
+ let rows=['audit_key\treview_verdict\treviewer\treview_notes\tindependent_length_nt\tindependent_length_method'];
+ document.querySelectorAll('article').forEach(a=>{let v=a.querySelector('.verdict').value;rows.push([a.dataset.key,v,v?reviewer:'',clean(a.querySelector('.notes').value),'',''].join('\t'));});
+ const url=URL.createObjectURL(new Blob([rows.join('\n')+'\n'],{type:'text/tab-separated-values;charset=utf-8'}));
+ const link=document.createElement('a');link.href=url;link.download='review_annotations.tsv';link.click();URL.revokeObjectURL(url);
+}
+</script>

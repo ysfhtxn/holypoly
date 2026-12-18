@@ -1,0 +1,17 @@
+{
+  "start": "2026-12-15T13:58:37.661970+00:00",
+  "end": "2026-12-15T13:58:38.337080+00:00",
+  "seed": 20261215,
+  "timing_sha": "ef27f5c33772c17bfbd0ef419485367b3b07fafd8e36b9ad8c40954eed19514d",
+  "script": "ead4e79bf8197d5fdb74e9296da1687e9eb0ff077772b6f7480acf3e903a62cd",
+  "command": [
+    "diagnostics/epoch15_speed_correction/scripts/centres.py",
+    "diagnostics/epoch15_speed_correction/outputs/05_transfer_qc",
+    "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/poly0per-head-poly-v4-polyA-6000pergroup/manifest.tsv"
+  ],
+  "scan": 300000,
+  "input_sha": "236a00ed5789ae5e51f4b152d17458afa715828bce2e960aebb2747c1fb3ba58",
+  "found": 1400,
+  "usable": 1400,
+  "b_train_centre": 13.5625
+}

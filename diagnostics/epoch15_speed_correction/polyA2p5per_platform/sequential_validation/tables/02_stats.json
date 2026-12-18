@@ -1,0 +1,16 @@
+{
+  "start": "2026-12-16T02:45:49.368371+00:00",
+  "end": "2026-12-16T02:45:53.381021+00:00",
+  "command": [
+    "position_stats.py",
+    "outputs",
+    "tables"
+  ],
+  "script": "1ac8a9b03cdb3f154fea4fab68f4fa9621f3ae815c0f1aade1010a880932f5ed",
+  "n": 242,
+  "source": "da89600fb638e30026608f9411164d4a711d23d3d73580ac6b1f3066770afc29",
+  "tables": {
+    "02_effects.tsv": "cdf87661e6e3170c4486d2bd9b703d3b2f6a3ad62b73aad7d426a0ca496bdff9",
+    "02_distance.tsv": "b43bfc17d69684e9dc11e35c84bac97ecefc3dc5e962d4920d899e8a806a8762"
+  }
+}

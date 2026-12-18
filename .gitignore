@@ -9,7 +9,7 @@ configs/local.yaml
 /AGENTS.md
 
 # Local diagnostic code, real-read audit details, results and caches.
-/diagnostics/
+/diagnostics/physical_poly_baseline/
 
 *.pod5
 *.fast5

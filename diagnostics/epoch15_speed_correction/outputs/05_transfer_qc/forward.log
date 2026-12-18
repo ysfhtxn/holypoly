@@ -1,0 +1,23 @@
+2026-12-15T13:54:01.743496+00:00 loaded {'frozen': 74524097, 'trainable': 5138953, 'total': 79663050} NVIDIA GeForce RTX 3080
+/home/zhaoxy/workspace/holypoly/src/bonito/.venv/lib/python3.11/site-packages/torch/nn/attention/flex_attention.py:1687: UserWarning: flex_attention called without torch.compile() - this will use an unfused implementation that materializes the full scores matrix instead of generating a fused kernel.
+
+SOLUTION: Use torch.compile(flex_attention)(...)
+
+If you want to debug your score_mod/mask_mod, you can set:
+torch.nn.attention.flex_attention._FLEX_ATTENTION_DISABLE_COMPILE_DEBUG = True
+
+This will allow you to use print statements or breakpoints. Note: This doesn't work with the backwards pass and may produce incorrect results.
+  _warn_once(
+2026-12-15T13:54:03.752975+00:00 A 0 840
+2026-12-15T13:54:12.020948+00:00 A 160 840
+2026-12-15T13:54:20.265579+00:00 A 320 840
+2026-12-15T13:54:28.576215+00:00 A 480 840
+2026-12-15T13:54:36.785065+00:00 A 640 840
+2026-12-15T13:54:45.308451+00:00 A 800 840
+2026-12-15T13:54:47.540156+00:00 B 0 940
+2026-12-15T13:54:56.426066+00:00 B 160 940
+2026-12-15T13:55:05.565312+00:00 B 320 940
+2026-12-15T13:55:14.650149+00:00 B 480 940
+2026-12-15T13:55:23.486097+00:00 B 640 940
+2026-12-15T13:55:31.976034+00:00 B 800 940
+comparison 2.842170943040401e-14 ok 1776

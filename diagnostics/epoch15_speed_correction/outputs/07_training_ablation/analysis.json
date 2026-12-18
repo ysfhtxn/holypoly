@@ -1,0 +1,24 @@
+{
+  "finish": "2026-12-15T14:25:44.060605+00:00",
+  "script": "7c0144a9c69820d259eeb605197e37dff39de19d917b4b9ee731aba4190f7df3",
+  "inputs": {
+    "20261215_original.tsv": "61929f8f7e4cdaad9d65a894b13bbc9d9e69d2879613c5b19a77c9f7e6438120",
+    "baseline.tsv": "25df4a185e52d16d077e521a3c0092b31016e59abf537afd366b19685d3be501",
+    "contrasts.tsv": "bad0b6869bf076ccd573b5ddd9657e890faa7a672549a50507be07fde72023f4",
+    "20261216_original.tsv": "371168b92ad3157ac1a6273f2078e58824d0f39d44cb6f701ea77d303caef2e4",
+    "evaluation.tsv": "bf26e3a1b182066983b11fc46c223ec4dee26e720a5049068c75795010dec614",
+    "20261215_stable.tsv": "989ff7fda5559eb9983aacbff2fce0785e4aa443eabe6ffa4317b0031fe2154f",
+    "selection.tsv": "b3414337cc78c3824de19d2999bc9af665724d427cc35e71ac1ca98e53c49f81",
+    "20261215_half.tsv": "b9e452c3b21bff813f320ca5a20e12cfbe6b5b16349d305ea155859871910460",
+    "20261216_half.tsv": "d968401452a7a7a74da0bae46302bed5b0cc3bb4c6e36942e9ca6d1b149f7520",
+    "epochs.tsv": "e3a76d6bc3d48371ac72773aeaa8dd9a42c91da13e165d8df7fefd006e900e53",
+    "20261216_stable.tsv": "f75a585f9a1eeef9cfdeff4c18e254378b2ea615a2d2f25a57a9600e1e8564c6",
+    "mechanisms.tsv": "93702e9a8fe9300ed9bff047570b252fd791aa93850c2bba6fcbc1615e3bfd2f"
+  },
+  "command": [
+    "diagnostics/epoch15_speed_correction/scripts/learning.py",
+    "diagnostics/epoch15_speed_correction/outputs/07_training_ablation"
+  ],
+  "draws": 2000,
+  "seed": 20261215
+}

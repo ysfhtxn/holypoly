@@ -1,0 +1,21 @@
+{
+  "start": "2026-12-16T03:43:48.858607+00:00",
+  "end": "2026-12-16T03:43:49.635024+00:00",
+  "script": "7bea7b5208d6a243bb37793a33d2e4211ed7a239ebc07e1f4354b47c3c790a69",
+  "mismatches": {
+    "grade": 0,
+    "accepted": 0,
+    "reason": 0,
+    "start_sample": 0,
+    "end_sample": 0,
+    "duration_supported": 0,
+    "level_supported": 0,
+    "rediscovered": 0,
+    "recovered_spans": 0,
+    "original_spans": 0
+  },
+  "n": 2100,
+  "source": "5723c8127c1e620495f9e8ed90a99bb3b60f54f262b8fdd72400b2fd77a0ef76",
+  "quality": "4ffa6c8a8aeddd4bc42c8bb53c44d8801ba3dc092698e9fea70d7791b5ded6a9",
+  "device": "fceefcd0067bfcf8d9640fdf0f50a0dd86c4dbbceead5245bc2d20986a0b757b"
+}

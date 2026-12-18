@@ -1,0 +1,20 @@
+{
+  "start": "2026-12-16T02:47:03.225094+00:00",
+  "end": "2026-12-16T02:47:06.722835+00:00",
+  "script": "886f8856ef711ddd023362b4dd955590308363374f5acd52872a52f852a556fc",
+  "command": [
+    "coupling.py",
+    "outputs",
+    "tables"
+  ],
+  "s0": 11.9375,
+  "input_hash": "450485c392f7f3d6f3876ef84dadeb46c63b2ed57d1da71f5288ef251c327a66",
+  "formula": "2502fcd1cb0371a7e8e8b85abd12c05986f06c7d8c134d48b66b85ee79fde996",
+  "maximum_reconstruction_error": 3.534618176104232e-05,
+  "tables": {
+    "03_elasticity.tsv": "fa9aa44f57bbd8dac82adcb03167436269e609234eb2e72df28c0b48621b1eac",
+    "03_performance.tsv": "d325ba6885e48c43773652c093fc1a0dfcff5dd48992d1eb3a5a13048bdf3fc3",
+    "03_interaction.tsv": "70e6f933c01b60fd7a1ee912b73c1ef8368807586b78d0a142402b5cedb4ea86",
+    "03_probe.tsv": "598a312381e47ab775e7025142d96a177df1a14a08a10956fbb226ee6dfbcd56"
+  }
+}

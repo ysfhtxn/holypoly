@@ -1,0 +1,9 @@
+{
+  "files": [7, 9, 11],
+  "levels_sha256": "c1db9658ed6c5045f4afa334d67c42d36096acaf8193c675b3a3647f4059b93b",
+  "timing_sha256": "0fc3f4375fb98262bfb610ebc5702522e40bbcdbe8232a90c66b80e2c261562f",
+  "band_width": 3.0,
+  "seed": 20261216, "bootstrap": 2000,
+  "shift_frames": [40, 80], "bin_frames": 40, "buffer_frames": 10,
+  "gate_batch": 4, "gpu_cap_gib": 2.8, "speed_scale": [0.8, 1.25]
+}

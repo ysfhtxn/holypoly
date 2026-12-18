@@ -1,0 +1,114 @@
+{
+  "start": "2026-12-15T14:17:42.727214+00:00",
+  "command": [
+    "diagnostics/epoch15_speed_correction/scripts/ablate.py",
+    "diagnostics/epoch15_speed_correction/outputs/07_training_ablation",
+    "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/poly0per-head-poly-v4-polyA-6000pergroup/manifest.tsv"
+  ],
+  "output": "/home/zhaoxy/workspace/holypoly/diagnostics/epoch15_speed_correction/outputs/07_training_ablation",
+  "physical": "1",
+  "gpu": "NVIDIA GeForce RTX 3080",
+  "python": "3.11.14 (main, Oct 28 2025, 12:11:26) [Clang 20.1.4 ]",
+  "torch": "2.9.1+cu128",
+  "cuda": "12.8",
+  "git": "6db654cbdc8c77100b5170f4a899dbc666f33c49",
+  "bonito": "b98e6187365b57b249d829df4dae15905da4ad3f",
+  "scripts": {
+    "compare.py": "861500dc7165eaa1e8b0f4666183f97db180be3fcd62564a212c7b8a2e30bcf4",
+    "replay.py": "6b04c1d5c348a8e380526592c203486b984aa1d7f4cda91cf4127d6f17eb9abf",
+    "centres.py": "ead4e79bf8197d5fdb74e9296da1687e9eb0ff077772b6f7480acf3e903a62cd",
+    "plot.py": "28e6c450b1c298aebef9edd14c4ee7bab2b4d747d8d6021318d15fc5dbce99d8",
+    "get_timing.py": "cb9b8f485c362a5c90b57f5750b65ef5ba0094c54a5d0a2beb7037bd744bbbe6",
+    "locked.py": "2502fcd1cb0371a7e8e8b85abd12c05986f06c7d8c134d48b66b85ee79fde996",
+    "transfer.py": "edfebafc30fba93e78571b44064174fdaa66f8c3dedbd14ba079033d7857e7fd",
+    "ablate.py": "1ad26818931a99d05abdf4ff1743806908b19e8c614764ae90522b12b18fb152",
+    "other_run.py": "2956c0a795c7061d3eafe3cdf9e8e8e029ee2f3c9485b536396a3f8cb288fb78"
+  },
+  "archive": "c7cc9fbfd43ab85c0e56c05595743fc6121019b888fbd08aa6ac9d56daec6633",
+  "protocol": "ca5590b7d1b4a419a401ceba30460c399b1a953cfee1c27f87b1ea4e00e417f6",
+  "training": 448,
+  "evaluation": 504,
+  "seq_pool": 448,
+  "seeds": [
+    20261215,
+    20261216
+  ],
+  "batch": 8,
+  "epochs": 2,
+  "lr": {
+    "poly_heads": 0.000125,
+    "encoder_tail": 1.25e-06
+  },
+  "optimizer": "fresh AdamW",
+  "cfg": {
+    "schema": "reference-head-joint-v1",
+    "length_manifest": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/polyA2p5per-final10000-20261214-125944-s-local-valid/manifest.tsv",
+    "length_manifest_sha256": "c9ef1d519c73d7f4af879fafbffc5fff17c5d56c7d4863b76dba8d8d717f5e1b",
+    "sequence_manifest": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/metadata/polyA2p5per-final10000-20261214-125944-s-local-valid/sequence_manifest.tsv",
+    "sequence_manifest_sha256": "6e55d5275cee20bbbf3e5278daeb7000571a23461fc571a06d7a01ad7a4dbd0a",
+    "reference_sha256": "22375bc10f4bd0c42ccb4514d20d0d21200f0a8012418ff459629f592fcd4c3a",
+    "model_dir": "/data/biolab-backup-hdd3/zhaoxy/holypoly_work/models/bonito-v5",
+    "model_config_sha256": "2c5f26216698179ae19e556abd7ce359c0d1cb8539abbb4849e11132f03a40e9",
+    "unfreeze_last_layers": 1,
+    "head_learning_rate": 0.001,
+    "encoder_learning_rate": 1e-05,
+    "lambda_basecall": 0.1,
+    "sequence_batch_size": 1,
+    "length_batch_size": 16,
+    "chunk_size_samples": 12000,
+    "weight_decay": 0.0,
+    "gradient_clip_norm": 2.0,
+    "random_seed": 20260923,
+    "basecall_loss": "bonito_native_ctc_crf",
+    "sequence_label_source": "reference_head_exact_match",
+    "boundary_source": "dorado_moves_provisional",
+    "crf_frozen": true,
+    "head_type": "tcn",
+    "tcn_length_sum_scale": 0.001,
+    "tcn_length_features": "sum_mean_duration",
+    "length_head_type": "gated_rate_integral",
+    "poly_stride": 6,
+    "rate_beta": 0.25,
+    "init_alpha": 0.83,
+    "use_exit_bias": false,
+    "b_exit_max": 10.0,
+    "s_local_clamp": [
+      4.0,
+      60.0
+    ],
+    "s_local_source": "manifest_s_local",
+    "status_supervision": "construct_nominal_weak_supervision",
+    "status_target_source": "v4_manifest_label_status",
+    "status_classes": [
+      "poly_present",
+      "zero_nt",
+      "failure"
+    ],
+    "status_class_balance": "none",
+    "status_train_counts": {
+      "zero_nt": 7996,
+      "poly_present": 47994
+    },
+    "location_supervision": false
+  },
+  "loss": {
+    "lambda_location": 0.0,
+    "lambda_length": 1.0,
+    "lambda_status": 1.0,
+    "length_loss": "huber",
+    "huber_delta_nt": 10.0,
+    "zero_nt_length_weight": 1.0
+  },
+  "checkpoint": "68c84e837003e476537965ed67c29eef9bd39ed878299ce409c6d9da5327eaa7",
+  "trainable": {
+    "frozen": 74524097,
+    "trainable": 5138953,
+    "total": 79663050
+  },
+  "replay_mean_nt_A": 1.004487498470399e-15,
+  "replay_max_nt_A": 1.4210854715202004e-14,
+  "replay_mean_nt_B": 4.541306406167828e-08,
+  "replay_max_nt_B": 7.62939453125e-06,
+  "peak_allocated": 2435416576,
+  "end": "2026-12-15T14:25:32.351141+00:00"
+}

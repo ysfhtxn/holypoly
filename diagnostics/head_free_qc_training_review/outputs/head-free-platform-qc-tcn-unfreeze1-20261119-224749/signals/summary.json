@@ -1,0 +1,45 @@
+{
+  "reads": 60,
+  "ok": 60,
+  "failures": [],
+  "source_checks": [
+    {
+      "path": "/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/pod5/poly2p5per/PBK90407_pass_barcode40_7f13b721_70899e6d_0.pod5",
+      "bytes": 5971741176,
+      "mtime_ns": 1783992147000000000,
+      "unchanged": true,
+      "selected_reads": 17
+    },
+    {
+      "path": "/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/pod5/poly2p5per/PBK90407_pass_barcode40_7f13b721_70899e6d_1.pod5",
+      "bytes": 5922361464,
+      "mtime_ns": 1783993168000000000,
+      "unchanged": true,
+      "selected_reads": 10
+    },
+    {
+      "path": "/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/pod5/poly2p5per/PBK90407_pass_barcode40_7f13b721_70899e6d_2.pod5",
+      "bytes": 5919949328,
+      "mtime_ns": 1783994206000000000,
+      "unchanged": true,
+      "selected_reads": 7
+    },
+    {
+      "path": "/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/pod5/poly2p5per/PBK90407_pass_barcode40_7f13b721_70899e6d_3.pod5",
+      "bytes": 5916859912,
+      "mtime_ns": 1783995259000000000,
+      "unchanged": true,
+      "selected_reads": 14
+    },
+    {
+      "path": "/data/biolab-backup-hdd3/zhaoxy/holypoly_data/fixed_len_data/pod5/poly2p5per/PBK90407_pass_barcode40_7f13b721_70899e6d_4.pod5",
+      "bytes": 5913505512,
+      "mtime_ns": 1783996317000000000,
+      "unchanged": true,
+      "selected_reads": 12
+    }
+  ],
+  "gpu_used": false,
+  "model_loaded": false,
+  "raw_signals_saved": false
+}

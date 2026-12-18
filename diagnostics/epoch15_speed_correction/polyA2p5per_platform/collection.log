@@ -1,0 +1,9 @@
+2026-12-15T17:17:08.659567+00:00 6 selected {80: 100, 60: 100, 20: 100, 150: 100, 100: 100, 0: 100, 40: 100} prefix bytes 81015982
+2026-12-15T17:17:37.287685+00:00 6 Counter({'cross_head': 240, 'review': 224, 'multiple': 80, 'weak': 62, 'stable_edge_unknown': 55, 'absent': 37, 'stable_two_sided': 2})
+2026-12-15T17:17:39.772822+00:00 8 selected {60: 100, 100: 100, 150: 100, 80: 100, 20: 100, 0: 100, 40: 100} prefix bytes 81892044
+2026-12-15T17:18:08.070040+00:00 8 Counter({'cross_head': 248, 'review': 221, 'multiple': 79, 'weak': 64, 'stable_edge_unknown': 63, 'absent': 20, 'stable_two_sided': 5})
+2026-12-15T17:18:10.538283+00:00 10 selected {0: 100, 100: 100, 20: 100, 60: 100, 80: 100, 150: 100, 40: 100} prefix bytes 82074976
+2026-12-15T17:18:39.033735+00:00 10 Counter({'cross_head': 260, 'review': 206, 'multiple': 79, 'stable_edge_unknown': 70, 'weak': 49, 'absent': 34, 'stable_two_sided': 2})
+2026-12-15T17:18:41.522343+00:00 12 selected {0: 100, 150: 100, 20: 100, 60: 100, 100: 100, 80: 100, 40: 100} prefix bytes 81783298
+2026-12-15T17:19:09.064595+00:00 12 Counter({'cross_head': 253, 'review': 225, 'multiple': 76, 'weak': 54, 'stable_edge_unknown': 53, 'absent': 37, 'stable_two_sided': 2})
+completed 2800 2026-12-15T17:19:09.311032+00:00
