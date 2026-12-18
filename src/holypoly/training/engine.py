@@ -8,7 +8,7 @@ import platform
 import random
 import shutil
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -184,6 +184,7 @@ def validate_one_epoch(
     global_step: int,
     progress_desc: str | None = None,
     poly_only: bool = False,
+    observe: Callable[[PolyTrainingBatch, Any], None] | None = None,
 ) -> EpochResult:
     """Evaluate without gradients, optionally showing batch progress on stderr."""
     require_single_cuda_device(device)
@@ -211,6 +212,8 @@ def validate_one_epoch(
                 device_batch.status_targets,
             )
             accumulator.update(output, device_batch, losses)
+            if observe is not None:
+                observe(batch, output)
             if progress_desc is not None:
                 progress.set_postfix(
                     loss=f"{losses['total_loss'].detach().item():.4f}", refresh=False

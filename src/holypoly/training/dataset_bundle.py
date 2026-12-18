@@ -18,6 +18,8 @@ WHOLE_READ_TIMING_SUMMARY = "whole_read_timing_dataset.json"
 WHOLE_READ_TIMING_TABLE = "timing/whole_read_timing.tsv"
 LENGTH_GENERALIZATION_WORKFLOW = "length-generalization-v1"
 LENGTH_GENERALIZATION_SUMMARY = "length_generalization_dataset.json"
+V5_A_WORKFLOW = "head-poly-v5-a"
+V5_A_SUMMARY = "v5_a_dataset.json"
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class _DatasetLayout:
 
 _LAYOUTS = (
     _DatasetLayout("head-poly-dataset", "dataset.json", "chunk_size_samples"),
+    _DatasetLayout(V5_A_WORKFLOW, V5_A_SUMMARY, "chunk_size_samples"),
     _DatasetLayout(
         "strict-poly-candidate-v1",
         "strict_dataset.json",
@@ -173,6 +176,13 @@ def resolve_dataset_bundle(
         ("length_manifest", "length/manifest.tsv"),
         ("sequence_manifest", "sequence/sequence_manifest.tsv"),
     )
+    if layout.workflow == V5_A_WORKFLOW:
+        files += (("quality", "quality.tsv"), ("read_audit", "read_audit.tsv"))
+        if isinstance(artifacts, dict) and "timing_reference_manifest" in artifacts:
+            files += (
+                ("timing_reference_manifest", "timing/timing_reference.tsv"),
+                ("timing_reference_summary", "timing/summary.json"),
+            )
     if layout.workflow == WHOLE_READ_TIMING_WORKFLOW:
         files += (
             ("timing_reference_manifest", WHOLE_READ_TIMING_TABLE),

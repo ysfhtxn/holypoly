@@ -1,0 +1,15 @@
+{
+  "acquisition_sha256": "261a80d91d499349dbfed25bf17faffa35af1196deddad05c8bbc5167a96a8df",
+  "sample_rate_hz": 5000.0,
+  "level_center_pa": 56.869232177734375,
+  "level_scale_pa": 4.298920138549804,
+  "level_width": 3.0,
+  "window_ms": 5.0,
+  "hop_ms": 1.0,
+  "min_run_ms": 4.0,
+  "bridge_ms": 8.0,
+  "veto_ms": 2.0,
+  "veto_offset": 0.5,
+  "search_head_ms": 10.0,
+  "search_min_ms": 16.0
+}

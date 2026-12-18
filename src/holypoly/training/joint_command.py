@@ -15,7 +15,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import toml
 import torch
@@ -79,6 +79,9 @@ from holypoly.training.sequence_data import (
 )
 from holypoly.training.timing_reference import load_local_speeds, load_timing_references
 from holypoly.training.validation_control import ValidationControl
+
+if TYPE_CHECKING:
+    from holypoly.training.v5b_experiment import Experiment
 
 
 def _validate_resume_metadata(
@@ -422,10 +425,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run(args: argparse.Namespace) -> dict[str, Any]:
+def run(
+    args: argparse.Namespace, *, experiment: Experiment | None = None
+) -> dict[str, Any]:
     """Run joint training while releasing prefetched readers on success or failure."""
     with ExitStack() as resources:
-        return _run(args, resources)
+        if experiment is None:
+            return _run(args, resources)
+        return _run(args, resources, experiment=experiment)
 
 
 def _validate_head_arguments(args: argparse.Namespace) -> None:
@@ -440,9 +447,15 @@ def _validate_head_arguments(args: argparse.Namespace) -> None:
         raise ValueError("tcn requires hidden-features=128")
 
 
-def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
+def _run(
+    args: argparse.Namespace, resources: ExitStack, experiment: Experiment | None = None
+) -> dict[str, Any]:
     """Validate both manifests before reading model weights, then train one GPU."""
     validation_control = ValidationControl.from_options(vars(args))
+    if experiment is not None and (
+        args.resume or args.resume_from or args.initialize_from or validation_control
+    ):
+        raise ValueError("V5-B requires fresh, fixed-budget runs")
     if args.zero_nt_length_weight != 1.0 and not args.supervise_status:
         raise ValueError("zero-nt length weighting requires status supervision")
     validate_tcn_length_sum_scale(args.tcn_length_sum_scale)
@@ -501,6 +514,10 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     if work.is_relative_to(data) or work.is_relative_to(project):
         raise ValueError("work_root must be external and outside data_root")
     pod5_root = config.paths.resolve_pod5_root()
+    if experiment is not None and pod5_root is None:
+        pod5_root = replace(
+            config.paths, pod5_root=experiment.source.pod5_root
+        ).resolve_pod5_root()
     model_value = args.model_dir or config.training.bonito_model
     if model_value is None:
         raise ValueError("configure training.bonito_model or pass --model-dir")
@@ -602,7 +619,9 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         if branch is not None and payload["epoch"] != branch.epoch:
             raise ValueError("resume-from filename and checkpoint epoch differ")
 
-    configured_speed = config.joint_local_speed_table(manifest, work)
+    configured_speed = (
+        config.joint_local_speed_table(manifest, work) if experiment is None else None
+    )
     saved_joint = payload.get("joint_config") if payload is not None else None
     if isinstance(saved_joint, dict):
         args.head_type = args.head_type or saved_joint.get("head_type", "legacy")
@@ -785,12 +804,16 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         )
         if args.head_type == "tcn":
             joint_config["timing_reference_schema"] = WHOLE_READ_TIMING_SCHEMA
+    if experiment is not None:
+        experiment.prepare(records, sequence_records, joint_config)
     summary = {
         "started_utc": datetime.now(UTC).isoformat(),
         "command": [
             sys.executable,
             "-m",
-            "holypoly.training.joint_command",
+            "holypoly.training.joint_command"
+            if experiment is None
+            else "holypoly.training.v5b_command",
             *sys.argv[1:],
         ],
         "arguments": {
@@ -947,6 +970,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     if not os.environ.get("CUDA_VISIBLE_DEVICES") or torch.cuda.device_count() != 1:
         raise ValueError("select exactly one physical GPU with CUDA_VISIBLE_DEVICES")
     require_single_cuda_device(device)
+    if experiment is not None:
+        experiment.verify_weights()
     # Keep framework-generated caches outside source and raw-data directories.
     for name in (
         "TORCHINDUCTOR_CACHE_DIR",
@@ -978,7 +1003,10 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                 records, reader, split=split, chunk_size_samples=args.chunk_size_samples
             ),
             batch_size=args.batch_size,
-            shuffle=split == ManifestSplit.TRAIN,
+            shuffle=experiment is None and split == ManifestSplit.TRAIN,
+            sampler=experiment.sampler("length", split == ManifestSplit.TRAIN)
+            if experiment is not None
+            else None,
             generator=length_generators[0] if split == ManifestSplit.TRAIN else None,
             collate_fn=partial(
                 collate_poly_training_examples,
@@ -991,11 +1019,16 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         )
     sequence_loaders = {}
     for split in (ManifestSplit.TRAIN, ManifestSplit.VALIDATION, ManifestSplit.TEST):
+        if experiment is not None and split == ManifestSplit.TEST:
+            continue
         if sequence_counts[split.value]:
             sequence_loaders[split] = DataLoader(
                 SequenceDataset(sequence_records, sequence_reader, split=split),
                 batch_size=args.sequence_batch_size,
-                shuffle=split == ManifestSplit.TRAIN,
+                shuffle=experiment is None and split == ManifestSplit.TRAIN,
+                sampler=experiment.sampler("sequence", split == ManifestSplit.TRAIN)
+                if experiment is not None
+                else None,
                 generator=length_generators[1]
                 if split == ManifestSplit.TRAIN
                 else None,
@@ -1015,6 +1048,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
         tcn_length_features=args.tcn_length_features,
         **integral_options,
     ).to(device)
+    if experiment is not None:
+        summary["initial_parameters_sha256"] = experiment.initialize(model)
     optimizer = create_joint_optimizer(
         model,
         head_learning_rate=args.head_learning_rate,
@@ -1094,7 +1129,11 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
                 device=device,
                 prefetch_batches=args.prefetch_batches,
                 progress_desc="Initial head sequence validation",
-                total_examples=sequence_counts[ManifestSplit.VALIDATION.value],
+                total_examples=(
+                    len(experiment.validation["sequence"])
+                    if experiment is not None
+                    else sequence_counts[ManifestSplit.VALIDATION.value]
+                ),
             )
         baseline_path.write_text(
             json.dumps(
@@ -1149,6 +1188,8 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
     completed_epoch = start_epoch
     stop_reason = "target_epochs_reached"
     for epoch in range(start_epoch + 1, args.epochs + 1):
+        if experiment is not None:
+            experiment.begin(epoch, result_dir)
         length_generators[0].manual_seed(args.random_seed + epoch)
         length_generators[1].manual_seed(args.random_seed + epoch + 1_000_000)
         profile: dict[str, object] = {}
@@ -1179,10 +1220,19 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             global_step=step,
             prefetch_batches=args.prefetch_batches,
             progress_desc=f"Epoch {epoch}/{args.epochs} val",
-            sequence_examples=sequence_counts[ManifestSplit.VALIDATION.value],
+            sequence_examples=(
+                len(experiment.validation["sequence"])
+                if experiment is not None
+                else sequence_counts[ManifestSplit.VALIDATION.value]
+            ),
             cached_sequence=baseline if baseline_only else None,
             timings=timings,
+            observe=experiment.observe if experiment is not None else None,
         )
+        if experiment is not None:
+            val_sequence["v5b_equal_positive"] = experiment.finish(
+                result_dir, epoch, step, training.examples, train_sequence, val_sequence
+            )
         rates_used: dict[str, float] = {}
         validation_event: dict[str, Any] = {}
         early_stop = False
@@ -1274,13 +1324,19 @@ def _run(args: argparse.Namespace, resources: ExitStack) -> dict[str, Any]:
             break
     history = [json.loads(line) for line in log.read_text().splitlines()]
     validation_rows = [row for row in history if row["split"] == "validation"]
-    best = min(validation_rows, key=lambda row: (row["length_mae_nt"], row["epoch"]))
+    best = (
+        validation_rows[-1]
+        if experiment is not None
+        else min(validation_rows, key=lambda row: (row["length_mae_nt"], row["epoch"]))
+    )
     best_path = epoch_checkpoint_path(checkpoint, best["epoch"])
     (result_dir / "best_checkpoint.json").write_text(
         json.dumps(
             {
                 "selection_rule": (
-                    "minimum validation length MAE, earliest epoch on ties"
+                    "fixed final epoch for V5-B"
+                    if experiment is not None
+                    else "minimum validation length MAE, earliest epoch on ties"
                 ),
                 "epoch": best["epoch"],
                 "validation_mae_nt": best["length_mae_nt"],

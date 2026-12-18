@@ -8,6 +8,8 @@
 | 阶段 | 文档 |
 | --- | --- |
 | 统一制作长度、序列与可选时间参照 | [prepare_dataset.md](prepare_dataset.md) |
+| V5-A 保留正向 V4 全部读段，增加逐 read 信号和计时审计 | [dataset_v5_a.md](dataset_v5_a.md) |
+| V5-B 三组抽样对照、只读预检、单卡训练和配对验证 | [v5b_training.md](v5b_training.md) |
 | 新方法：严格信号候选筛选与配套训练表 | [strict_poly_candidate_dataset.md](strict_poly_candidate_dataset.md) |
 | 独立新方法：完整 head-free 输入、平台质控、元数据 0 nt | [head_free_platform_qc_dataset.md](head_free_platform_qc_dataset.md) |
 | 配套 reference-head、联合训练及恢复 | [reference_joint_training.md](reference_joint_training.md) |

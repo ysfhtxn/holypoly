@@ -6,7 +6,7 @@ if [[ $# -eq 0 || "$1" == "--help" ]]; then
 Usage: GPU_ID=<gpu> bash scripts/run_joint_training.sh --dataset-dir <dataset> [config.yaml] [--resume] [--dry-run]
        bash scripts/run_joint_training.sh <length-manifest> <sequence-manifest> [config.yaml] [--resume] [--dry-run]
 Dataset directories and manifest paths are relative to work_root.
-Directory mode checks completed head-poly, strict-poly-candidate, head-free QC,
+Directory mode checks completed head-poly (V4 or V5-A), strict-poly-candidate, head-free QC,
 whole-read timing, and length-generalization datasets.
 It uses the recorded chunk size and requires GPU_ID. Two-manifest mode defaults to GPU_ID=0.
 Defaults: Huber(delta=10), EPOCHS=5 BATCH_SIZE=32 SEQUENCE_BATCH_SIZE=1
@@ -118,7 +118,9 @@ if [[ -n "$DATASET_DIR" ]]; then
   IFS=$'\t' read -r DATASET_WORKFLOW TRAINING_SUBDIR CHUNK_SIZE_SAMPLES <<< "$DATASET_INPUTS"
   MANIFEST="$DATASET_DIR/$TRAINING_SUBDIR/length/manifest.tsv"
   SEQUENCE_MANIFEST="$DATASET_DIR/$TRAINING_SUBDIR/sequence/sequence_manifest.tsv"
-  if [[ "$DATASET_WORKFLOW" != head-poly-dataset ]]; then
+  if [[ "$DATASET_WORKFLOW" == head-poly-v5-a ]]; then
+    RUN_PREFIX=v5-a-reference-joint
+  elif [[ "$DATASET_WORKFLOW" != head-poly-dataset ]]; then
     if [[ -n "${INITIALIZE_FROM:-}" || -n "${RESUME_FROM:-}" ]]; then
       echo "$DATASET_WORKFLOW dataset directory mode requires a fresh run or --resume with its matching experiment" >&2
       exit 2

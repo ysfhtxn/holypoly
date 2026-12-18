@@ -1,0 +1,6 @@
+{
+  "perturbation": 0.1,
+  "minimum_iou": 0.8,
+  "max_shift_ms": 5.0,
+  "head_gap_ms": 10.0
+}

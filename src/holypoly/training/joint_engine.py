@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence, Sized
+from collections.abc import Callable, Iterable, Sequence, Sized
 from dataclasses import asdict
 from typing import Any
 
@@ -376,6 +376,7 @@ def validate_joint_epoch(
     sequence_examples: int | None = None,
     cached_sequence: dict[str, Any] | None = None,
     timings: dict[str, float] | None = None,
+    observe: Callable[[PolyTrainingBatch, Any], None] | None = None,
 ) -> tuple[EpochResult, dict[str, Any]]:
     """Evaluate all length and accepted sequence validation chunks."""
     durations = timings if timings is not None else {}
@@ -392,6 +393,7 @@ def validate_joint_epoch(
             global_step=global_step,
             progress_desc=label + " length/status" if progress_desc else None,
             poly_only=True,
+            observe=observe,
         )
     if cached_sequence is not None:
         _require_frozen_basecaller(model)

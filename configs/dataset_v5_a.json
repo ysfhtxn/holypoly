@@ -1,0 +1,10 @@
+{
+  "long_platform_threshold": 184.34782608695653,
+  "move_gap_ms": 20.0,
+  "move_gap_factor": 8.0,
+  "speed_log_sd_limit": 0.15,
+  "speed_outlier_factor": 1.5,
+  "background_ms": 20.0,
+  "severe_background_ms": 40.0,
+  "interruption_ms": 2.0
+}
