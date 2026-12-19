@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from holypoly.core.config import load_config
+from holypoly.core.config import ConfigError, load_config
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]
@@ -41,6 +41,60 @@ def check(condition, reason):
     """Never disable validation when Python optimizations are enabled."""
     if not condition:
         raise ValueError(reason)
+
+
+def local_roots(config):
+    """Report the full effective path and the setting to fix on this host."""
+    paths = load_config(config).paths
+    roots = []
+    for key in ("work_root", "data_root"):
+        value = getattr(paths, key)
+        if value is None or not value.is_dir():
+            raise ConfigError(
+                f"paths.{key}={value} 不是可访问的目录。"
+                f"请设置 HOLYPOLY_{key.upper()} 或修改 {config} 中的 paths.{key}。"
+                "环境变量优先于 YAML。"
+            )
+        roots.append(value.resolve(strict=True))
+    return paths, *roots
+
+
+def relocated(source, previous, current):
+    """Translate only a recorded root, without needing access to the old mount."""
+    original = Path(source)
+    check(
+        previous.is_absolute()
+        and previous != Path(previous.anchor)
+        and original.is_relative_to(previous)
+        and ".." not in original.parts,
+        f"archived path outside {previous}: {source}",
+    )
+    target = current / original.relative_to(previous)
+    check(target.is_file(), f"missing local input: {target}")
+    resolved = target.resolve(strict=True)
+    check(resolved.is_relative_to(current), f"input escapes {current}: {target}")
+    return resolved
+
+
+def local_files(meta, summary, work, data):
+    """Bind archived inputs to the same layout on the host, keeping hashes intact."""
+    source = Path(summary["result_dir"])
+    check(
+        source.name == summary["run_id"]
+        and source.parent.name == "training_evaluation",
+        "unexpected training result layout",
+    )
+    previous = source.parents[2]
+    files = dict(meta["files"])
+    check(
+        Path(files["model_config"]).parent == Path(meta["joint_config"]["model_dir"]),
+        "unexpected archived model config",
+    )
+    for key in ("length_manifest", "model_config", "bonito_weights"):
+        path = relocated(files[key], previous, work)
+        check(not path.is_relative_to(data), f"invalid {key} in data_root")
+        files[key] = str(path)
+    return dict(meta, files=files)
 
 
 def sha(path):
@@ -158,9 +212,7 @@ def shortlist(df, masks, seed, unit=30):
 
 def prepare(args):
     """Read only saved validation tables. Stat but do not load the checkpoints."""
-    paths = load_config(args.config).paths
-    work = paths.work_root.resolve(strict=True)
-    data = paths.data_root.resolve(strict=True)
+    paths, work, data = local_roots(args.config)
     results = (work / paths.results_dir).resolve(strict=True)
     root = results / "training_evaluation"
     check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.prefix), "invalid prefix")
@@ -291,16 +343,19 @@ def prepare(args):
         and a["pod5_root"] == c["pod5_root"],
         "unpaired training runs",
     )
-    raw = paths.resolve_pod5_root() or Path(a["pod5_root"]).resolve(strict=True)
-    check(raw == Path(a["pod5_root"]).resolve(strict=True), "wrong POD5 root")
+    raw = paths.resolve_pod5_root() or Path(a["pod5_root"])
+    if not raw.is_dir():
+        raise ConfigError(
+            f"POD5 根目录不可访问 {raw}，请设置 HOLYPOLY_POD5_ROOT"
+            " 指向本机同一批 POD5 的根目录。"
+        )
+    raw = raw.resolve(strict=True)
     destination = output_path(work, data, raw, results, args.name)
-    for key in ["length_manifest", "model_config", "bonito_weights"]:
-        path = Path(meta["files"][key]).resolve(strict=True)
+    meta = local_files(meta, a, work, data)
+    for summary in summaries.values():
         check(
-            path.is_file()
-            and path.is_relative_to(work)
-            and not path.is_relative_to(data),
-            f"invalid {key}",
+            summary["joint_config"]["model_dir"] == meta["joint_config"]["model_dir"],
+            "unexpected archived model directory",
         )
     masks = cases(cohort, args.threshold_nt)
     review = shortlist(cohort, masks, args.seed)
@@ -312,6 +367,10 @@ def prepare(args):
         mode="full" if args.full else "smoke",
         runs=run,
         models=names + ["E15"],
+        work_root=str(work),
+        data_root=str(data),
+        pod5_root=str(raw),
+        original_pod5_root=a["pod5_root"],
         source_validation=len(cohort),
         excluded_timing=ref["n"] - len(cohort),
         selected=len(df),

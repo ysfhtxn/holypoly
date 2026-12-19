@@ -2,6 +2,28 @@
 
 固定比较同一批 validation 读段的 A、C 各轮和旧 Epoch 15。只运行 Poly 推理，保留原始回归与独立状态。原训练、数据制作、标签、位置监督和 loss 配置均保持不变。
 
+## 换机器或挂载点
+
+`configs/local.yaml` 不随 Git 分发。示例中的 `/path/to/...` 需要换成本机实际目录。
+如果工作目录在另一台机器上通过不同路径挂载，先同步此诊断目录的脚本，再设置三个环境变量。
+环境变量优先于 YAML。在已有这三个变量时，可以通过 `--config configs/default.yaml` 跳过本机配置文件。
+
+| 变量 | 新机器上要指向的目录 |
+|---|---|
+| `HOLYPOLY_WORK_ROOT` | 已有的工作目录，包含 `results/training_evaluation/`、`models/`、`metadata/` |
+| `HOLYPOLY_DATA_ROOT` | 本机只读原始数据根目录，与工作目录分开 |
+| `HOLYPOLY_POD5_ROOT` | 同一批 POD5 的根目录，挂载点和训练时相同且仍可访问时可省略 |
+
+保留工作目录和 POD5 目录内部的相对层级。程序只在内存中替换原始路径前缀，
+不需要编辑 `provenance.json`、`run_summary.json` 或 manifest。预检输出当前使用的三个根目录。
+仅有代码仓库无法回放。还需要已有的 V5-A 质量归档、A/C 验证预测、训练摘要、
+检查点、Bonito v5 配置与权重、长度 manifest 和原始 POD5。
+
+```bash
+printenv HOLYPOLY_WORK_ROOT HOLYPOLY_DATA_ROOT HOLYPOLY_POD5_ROOT
+bash diagnostics/v5b_gate_diagnostic/run.sh --config configs/default.yaml --full --dry-run
+```
+
 ## 运行
 
 从仓库根目录执行。默认使用 `configs/local.yaml`，路径支持 `--config` 和项目环境变量。用 `--prefix` 和 `--seed` 选择配对的训练输出，默认对应 `v5b-pilot-s20260923-A` 和 `v5b-pilot-s20260923-C`。需要配套的 [V5-A 验证质量表](../v5a_epoch15_validation/README.md)、[旧 Epoch 15 归档](../epoch15_speed_correction/outputs/01_validation/REPORT.md) 及其原始输入。仅载入可信的本地 checkpoint。两个 Python 环境沿用项目配置。

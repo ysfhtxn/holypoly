@@ -15,6 +15,8 @@ import pandas as pd
 from cohort import ARCHIVE, HERE, LABEL, PROJECT, check, prepare, sha
 from measures import PREDICTION_ATOL_NT, measure, outputs, reference_frames
 
+from holypoly.core.config import ConfigError
+
 DIRECTORIES = (
     "01_frames",
     "02_saturation",
@@ -292,4 +294,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ConfigError as exc:
+        raise SystemExit(f"配置错误 — {exc}") from None

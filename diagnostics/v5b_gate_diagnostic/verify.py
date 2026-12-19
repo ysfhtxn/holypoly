@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from cohort import CLASSES, FLAGS, NT, check, read_json, sha
+from cohort import CLASSES, FLAGS, NT, check, local_roots, read_json, sha
 
-from holypoly.core.config import load_config
+from holypoly.core.config import ConfigError
 
 
 def verify(out):
@@ -104,18 +104,19 @@ def main():
     parser.add_argument("--name", required=True)
     args = parser.parse_args()
     check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", args.name), "invalid name")
-    paths = load_config(args.config).paths
-    work = paths.work_root.resolve(strict=True)
+    paths, work, data = local_roots(args.config)
     dest = (work / paths.results_dir / "v5b_gate_diagnostic" / args.name).resolve(
         strict=True
     )
     check(
-        dest.is_relative_to(work)
-        and not dest.is_relative_to(paths.data_root.resolve()),
+        dest.is_relative_to(work) and not dest.is_relative_to(data),
         "unsafe results path",
     )
     verify(dest)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ConfigError as exc:
+        raise SystemExit(f"配置错误 — {exc}") from None

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import toml
 import torch
-from cohort import CLASSES, FILE, LABEL, NT, check, sha
+from cohort import CLASSES, FILE, LABEL, NT, check, relocated, sha
 from measures import check_prediction
 
 from holypoly.models.model import (
@@ -25,7 +25,7 @@ from holypoly.training.data import (
 from holypoly.training.engine import require_single_cuda_device, set_random_seed
 
 
-def records_for(df, meta, raw):
+def records_for(df, meta, raw, original_raw):
     """Hash the manifest and parse only rows explicitly selected by validation ID."""
     path = Path(meta["files"]["length_manifest"])
     check(sha(path) == meta["sha256"]["length_manifest"], "changed length manifest")
@@ -40,7 +40,11 @@ def records_for(df, meta, raw):
             if uid not in selected:
                 continue
             check(uid not in rows, "duplicate selected ID")
-            rec = _parse_manifest_row(dict(zip(fields, values, strict=True)), i, path)
+            row = dict(zip(fields, values, strict=True))
+            original = Path(row["pod5_path"])
+            if original.is_absolute():
+                row["pod5_path"] = str(relocated(original, original_raw, raw))
+            rec = _parse_manifest_row(row, i, path)
             item = df.loc[uid]
             check(
                 rec.split.value == "validation"
@@ -66,9 +70,9 @@ def records_for(df, meta, raw):
     return [rows[uid] for uid in df.index]
 
 
-def load_examples(df, meta, raw, out):
+def load_examples(df, meta, raw, original_raw, out):
     """Read each selected POD5 once. Keep only padded inputs in CPU memory."""
-    records = records_for(df, meta, raw)
+    records = records_for(df, meta, raw, original_raw)
     norm = meta["standardisation"]
     examples = []
     with Pod5SignalReader(
@@ -120,7 +124,9 @@ def restore(path, tag, summary, meta, model, device):
         "checkpoint mismatch " + tag,
     )
     if model is None:
-        base = load_bonito_v5_model(Path(cfg["model_dir"]), device=str(device))
+        base = load_bonito_v5_model(
+            Path(meta["files"]["model_config"]).parent, device=str(device)
+        )
         model = HolypolyModel(base, **head).to(device)
     model.load_state_dict(payload["model_state_dict"], strict=True)
     model.requires_grad_(False).eval()
@@ -200,13 +206,6 @@ def replay(df, meta, summaries, raw, checkpoints, out, threshold):
         check(sha(Path(meta["files"][name])) == meta["sha256"][name], "changed " + name)
     base = Path(meta["files"]["model_config"]).parent.resolve()
     check(
-        all(
-            Path(v["joint_config"]["model_dir"]).resolve() == base
-            for v in summaries.values()
-        ),
-        "unexpected base model",
-    )
-    check(
         Path(meta["files"]["bonito_weights"]).resolve().parent == base,
         "unexpected weight directory",
     )
@@ -224,7 +223,7 @@ def replay(df, meta, summaries, raw, checkpoints, out, threshold):
         summary = summaries[tag[0]]
         model, info = restore(path, tag, summary, meta, model, device)
         if examples is None:
-            examples = load_examples(df, meta, raw, out)
+            examples = load_examples(df, meta, raw, Path(summary["pod5_root"]), out)
         arrays = extract(
             model, examples, df, summary["joint_config"]["length_batch_size"], device
         )

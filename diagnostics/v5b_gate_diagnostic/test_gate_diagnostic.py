@@ -1,11 +1,27 @@
 """Synthetic validation of gating, status, sampling and external output guards."""
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
-from cohort import FILE, FLAGS, LABEL, NT, cases, output_path, shortlist
+from cohort import (
+    FILE,
+    FLAGS,
+    LABEL,
+    NT,
+    cases,
+    local_files,
+    local_roots,
+    output_path,
+    relocated,
+    sha,
+    shortlist,
+)
 from measures import check_prediction, measure, outputs, reference_frames
 from run import DIRECTORIES
+
+from holypoly.core.config import ConfigError
 
 HEAD = dict(use_exit_bias=False, rate_beta=0.25, poly_stride=6, s_local_clamp=[4, 60])
 
@@ -149,3 +165,98 @@ def test_new_directory(tmp_path):
     (results / "link").symlink_to(raw, target_is_directory=True)
     with pytest.raises(ValueError):
         output_path(work, tmp_path / "data", raw, results / "link", "new")
+
+
+def test_local_config_override(tmp_path, monkeypatch):
+    """Show the missing setting and allow environment overrides on a new host."""
+    config = tmp_path / "local.yaml"
+    config.write_text(f"paths:\n  work_root: {tmp_path}/absent\n")
+    monkeypatch.delenv("HOLYPOLY_WORK_ROOT", raising=False)
+    monkeypatch.delenv("HOLYPOLY_DATA_ROOT", raising=False)
+    with pytest.raises(ConfigError, match="HOLYPOLY_WORK_ROOT"):
+        local_roots(config)
+    for key in ("work", "data"):
+        (tmp_path / key).mkdir()
+        monkeypatch.setenv(f"HOLYPOLY_{key.upper()}_ROOT", str(tmp_path / key))
+        if key == "work":
+            with pytest.raises(ConfigError, match="HOLYPOLY_DATA_ROOT"):
+                local_roots(config)
+    assert local_roots(config)[1:] == (tmp_path / "work", tmp_path / "data")
+
+
+def test_relocated_files(tmp_path):
+    """Preserve relative layout, without rewriting provenance or following escapes."""
+    previous, work = tmp_path / "absent", tmp_path / "current"
+    summary = dict(result_dir=previous / "results/training_evaluation/A", run_id="A")
+    files = dict(
+        length_manifest="metadata/manifest.tsv",
+        model_config="models/v5/config.toml",
+        bonito_weights="models/v5/weights",
+    )
+    for name in files.values():
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    meta = dict(
+        files={key: str(previous / v) for key, v in files.items()},
+        joint_config={"model_dir": str(previous / "models/v5")},
+    )
+    mapped = local_files(meta, summary, work, tmp_path / "data")
+    for key, name in files.items():
+        assert Path(mapped["files"][key]) == work / name
+        assert Path(meta["files"][key]) == previous / name
+    with pytest.raises(ValueError, match="outside"):
+        relocated(previous / "../other", previous, work)
+    with pytest.raises(ValueError, match="missing local input"):
+        relocated(previous / "missing", previous, work)
+    outside = tmp_path / "outside"
+    outside.touch()
+    (work / "escape").symlink_to(outside)
+    with pytest.raises(ValueError, match="escapes"):
+        relocated(previous / "escape", previous, work)
+
+
+def test_moved_pod5_manifest(tmp_path):
+    """Only the in-memory POD5 path changes, keeping the original manifest hash."""
+    from frames import records_for
+
+    old, current = tmp_path / "old", tmp_path / "new"
+    current.mkdir()
+    (current / "file.pod5").touch()
+    schema = "construct-nominal-head-poly-v4"
+    row = dict(
+        read_id="synthetic",
+        pod5_path=str(old / "file.pod5"),
+        pod5_file_id="file",
+        split="validation",
+        orientation="forward",
+        raw_signal_length=24,
+        chunk_start_sample=12,
+        chunk_end_sample=24,
+        head_excluded=True,
+        model_input_samples=12,
+        head_boundary_sample=12,
+        poly_type="none",
+        training_length_nt=0,
+        nominal_length_nt=0,
+        label_source=LABEL,
+        label_status="zero_nt",
+        manifest_version=schema,
+        s_local=10,
+        supervision_mode="length_only",
+        flank_source="none",
+        flank_status="none",
+        selection_reason="synthetic",
+    )
+    manifest = tmp_path / "manifest.tsv"
+    df = pd.DataFrame([row])
+    df.to_csv(manifest, sep="\t", index=False)
+    digest = sha(manifest)
+    meta = dict(
+        files={"length_manifest": manifest},
+        sha256={"length_manifest": digest},
+        manifest_schema=schema,
+    )
+    records = records_for(df.set_index("read_id"), meta, current, old)
+    assert records[0].pod5_path == current / "file.pod5"
+    assert sha(manifest) == digest
