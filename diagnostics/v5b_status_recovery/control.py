@@ -1,6 +1,7 @@
 """Bounded C5 training control. Only the length-status classifier pooling varies."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -55,8 +56,8 @@ def streams(sets, reader):
     return output
 
 
-def restore_control(path, meta, cfg, weights, device):
-    """Reload the C5 RNG, optimizer, frozen tensors and both Poly heads."""
+def restore_control(path, meta, cfg, weights, device, epoch):
+    """Reload the chosen C RNG, optimizer, frozen tensors and both Poly heads."""
     model = JointHolypolyModel(
         load_bonito_v5_model(
             Path(meta["files"]["model_config"]).parent, device=str(device)
@@ -81,8 +82,8 @@ def restore_control(path, meta, cfg, weights, device):
         joint_config=cfg,
     )
     check(
-        state.epoch == 5
-        and state.global_step == 5 * cfg["v5b"]["draws_per_epoch"]["sequence"]
+        state.epoch == epoch
+        and state.global_step == epoch * cfg["v5b"]["draws_per_epoch"]["sequence"]
         and model.length_head_scalars()["b_exit"] == 0,
         "invalid starting point",
     )
@@ -134,21 +135,35 @@ def interim(model, datasets, frame, indices, batch, device, mode, steps):
 
 
 def controlled_updates(
-    model, optimizer, datasets, frame, mode, plan, state, cfg, weights, device, folder
+    model,
+    optimizer,
+    datasets,
+    frame,
+    mode,
+    plan,
+    state,
+    cfg,
+    weights,
+    device,
+    folder,
+    snapshot,
 ):
     """Accumulate 64-step blocks with the archived three objectives and rates."""
     width = cfg["length_batch_size"]
     n = plan["steps"]
+    total = len(datasets["length_train"])
+    check((n - 1) * width < total <= n * width, "length and sequence batches differ")
     indices = trajectory_ids(frame, width, plan["seed"])
     logs, grads = [], []
     snapshots = [interim(model, datasets, frame, indices, width, device, mode, 0)]
     for start in range(0, n, 64):
         stop = min(start + 64, n)
+        positions = range(start * width, min(stop * width, total))
         lengths = DataLoader(
             datasets["length_train"],
             batch_size=width,
-            sampler=range(start * width, stop * width),
-            generator=torch.Generator().manual_seed(plan["seed"] + 6),
+            sampler=positions,
+            generator=torch.Generator().manual_seed(plan["seed"] + state.epoch + 1),
             collate_fn=partial(
                 collate_poly_training_examples,
                 supervise_status=True,
@@ -170,7 +185,7 @@ def controlled_updates(
             )
         check(
             train.global_step == state.global_step + stop
-            and train.examples == (stop - start) * width
+            and train.examples == len(positions)
             and seq["sequence_examples"] == len(updates) == stop - start,
             "training streams diverged",
         )
@@ -190,6 +205,8 @@ def controlled_updates(
             "status",
             train.losses["status_loss"],
         )
+        if stop in plan.get("save_steps", ()):
+            snapshot(stop)
         if stop < n:
             snapshots.append(
                 interim(model, datasets, frame, indices, width, device, mode, stop)
@@ -202,33 +219,38 @@ def controlled_updates(
     return state.global_step + n
 
 
-def verify_c5(out, path, parent):
-    """Validate C5 against current and legacy replay receipts."""
+def verify_origin(out, path, parent, epoch):
+    """Validate the training origin against current and legacy replay receipts."""
+    tag = f"C_e{epoch}"
     replay = read_json(out / "probe.json")
-    saved = replay["models"]["C_e5"]
+    saved = replay["models"][tag]
     check(
         replay["status"] == "complete"
         and not saved["audit"]["status_changed"]
         and not saved["audit"]["group_changed"],
-        "inspect C5 decision differences before comparing training",
+        f"inspect C{epoch} decision differences before comparing training",
     )
     check(
         Path(saved["checkpoint"]).parts[-2:] == path.parts[-2:]
-        and saved["epoch"] == parent["completed_epoch"] == 5
+        and saved["epoch"] == parent["completed_epoch"] == epoch
         and saved["global_step"] == parent["global_step"],
-        "C5 replay identity differs from training summary",
+        f"C{epoch} replay identity differs from training summary",
     )
     digest = sha(path)
     check(
-        digest == parent["checkpoint_sha256"], "C5 file differs from training summary"
+        digest == parent["checkpoint_sha256"],
+        f"C{epoch} file differs from training summary",
     )
     if "checkpoint_sha256" in saved:
-        check(digest == saved["checkpoint_sha256"], "C5 file differs from replay")
+        check(
+            digest == saved["checkpoint_sha256"], f"C{epoch} file differs from replay"
+        )
         return "training_summary_and_replay"
 
     # Legacy probes verified C5 against the training summary before replacing
     # sha256 with the table digests. Require the complete, unchanged audit.
-    folder = out / "C_e5"
+    check(epoch == 5, "missing replay checkpoint digest")
+    folder = out / tag
     files = {
         "reads.tsv",
         "exceptions.tsv",
@@ -246,12 +268,64 @@ def verify_c5(out, path, parent):
     return "training_summary_and_legacy_audit"
 
 
+def verify_c5(out, path, parent):
+    """Retain compatibility with the previous C5 replay verification entry."""
+    return verify_origin(out, path, parent, 5)
+
+
+def save_control(
+    steps, *, folder, mode, plan, state, model, optimizer, context, work, data
+):
+    """Record actual progress and prevent partial snapshots claiming a full epoch."""
+    cfg = context.joint_config
+    full = steps == cfg["v5b"]["draws_per_epoch"]["sequence"]
+    epoch = state.epoch + int(full)
+    description = dict(
+        status_pooling=mode,
+        completed_steps_in_epoch=steps,
+        streams=plan["streams"],
+        diagnostic_only=True,
+        run_id=folder.parent.name,
+        target_epoch=state.epoch + 1,
+        epoch_complete=full,
+    )
+    if not full:
+        description["partial_epoch"] = state.epoch + 1
+    conf = dict(cfg, diagnostic_control=description)
+    name = f"epoch_{epoch:04d}.pt" if full else "partial.pt"
+    if steps < plan["steps"]:
+        name = f"step_{steps:04d}.pt"
+    path = folder / name
+    check(not path.exists() and not path.is_symlink(), f"existing snapshot {path}")
+    save_checkpoint(
+        path,
+        model=model,
+        optimizer=optimizer,
+        epoch=epoch,
+        global_step=state.global_step + steps,
+        context=replace(context, joint_config=conf),
+        data_root=data,
+        work_root=work,
+    )
+    saved = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
+    check(
+        saved["joint_config"] == conf
+        and saved["global_step"] == state.global_step + steps
+        and saved["epoch"] == epoch
+        and saved["optimizer_state_dict"]["state"],
+        "invalid diagnostic snapshot",
+    )
+    print(utc(), "checkpoint", path)
+
+
 def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, data):
     """Pair the two runs and preserve branch-specific metadata in each checkpoint."""
-    _, path, parent = jobs["C_e5"]
-    info["c5_verification"] = verify_c5(out, path, parent)
+    epoch = plan.get("start_epoch", 5)
+    _, path, parent = jobs[f"C_e{epoch}"]
+    verification = verify_origin(out, path, parent, epoch)
+    info[f"c{epoch}_verification"] = verification
     info["checkpoint_sha256"] = parent["checkpoint_sha256"]
-    print(utc(), "C5 verified", info["c5_verification"])
+    print(utc(), f"C{epoch} verified", verification)
     for name in ("model_config", "bonito_weights"):
         check(
             sha(Path(meta["files"][name])) == meta["sha256"][name],
@@ -271,7 +345,9 @@ def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, 
         folder = out / ("control_" + mode)
         folder.mkdir()
         start = utc()
-        model, optimizer, state = restore_control(path, meta, cfg, weights, device)
+        model, optimizer, state = restore_control(
+            path, meta, cfg, weights, device, epoch
+        )
         if rng is None:
             rng = torch.cuda.get_rng_state(device)
             cpu = torch.get_rng_state()
@@ -294,6 +370,34 @@ def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, 
             if v.requires_grad
         }
         print(start, mode, "restored", state.global_step)
+        context = CheckpointContext(
+            random_seed=plan["seed"],
+            bonito_commit=info["bonito"],
+            model_config=toml.load(meta["files"]["model_config"]),
+            manifest_schema_version=plan["manifest_schema"],
+            loss_weights=weights,
+            git_commit=info["git"],
+            data_order_seed=plan["seed"],
+            joint_config=cfg,
+            branch_origin=dict(
+                checkpoint=str(path),
+                sha256=parent["checkpoint_sha256"],
+                epoch=state.epoch,
+                global_step=state.global_step,
+            ),
+        )
+        snapshot = partial(
+            save_control,
+            folder=folder,
+            mode=mode,
+            plan=plan,
+            state=state,
+            model=model,
+            optimizer=optimizer,
+            context=context,
+            work=work,
+            data=data,
+        )
         stop = controlled_updates(
             model,
             optimizer,
@@ -306,6 +410,7 @@ def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, 
             weights,
             device,
             folder,
+            snapshot,
         )
         changed = {
             k
@@ -330,53 +435,8 @@ def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, 
                 torch.equal(torch.cuda.get_rng_state(device), final_rng),
                 "dropout RNG differs",
             )
-        description = dict(
-            status_pooling=mode,
-            partial_epoch=6,
-            completed_steps_in_epoch=plan["steps"],
-            streams=plan["streams"],
-            diagnostic_only=True,
-            run_id=out.name,
-        )
-        conf = dict(cfg, diagnostic_control=description)
-        context = CheckpointContext(
-            random_seed=plan["seed"],
-            bonito_commit=info["bonito"],
-            model_config=toml.load(meta["files"]["model_config"]),
-            manifest_schema_version=plan["manifest_schema"],
-            loss_weights=weights,
-            git_commit=info["git"],
-            data_order_seed=plan["seed"],
-            joint_config=conf,
-            branch_origin=dict(
-                checkpoint=str(path),
-                sha256=parent["checkpoint_sha256"],
-                epoch=state.epoch,
-                global_step=state.global_step,
-            ),
-        )
-        checkpoint = folder / "partial.pt"
-        save_checkpoint(
-            checkpoint,
-            model=model,
-            optimizer=optimizer,
-            epoch=state.epoch,
-            global_step=stop,
-            context=context,
-            data_root=data,
-            work_root=work,
-        )
-        checkmeta = torch.load(
-            checkpoint, map_location="cpu", mmap=True, weights_only=False
-        )
-        check(
-            checkmeta["joint_config"] == conf
-            and checkmeta["global_step"] == stop
-            and checkmeta["epoch"] == state.epoch
-            and checkmeta["optimizer_state_dict"]["state"],
-            "invalid partial snapshot",
-        )
-        del checkmeta
+        snapshot(plan["steps"])
+        del snapshot
         rows = evaluate(
             model,
             datasets["length_validation"],
@@ -385,7 +445,7 @@ def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, 
             device,
             mode,
         )
-        rows["model"] = "C5_" + mode
+        rows["model"] = f"C{epoch}_{mode}"
         rows["saved_nt"] = rows.predicted_nt
         rows["failure_reason"] = np.where(
             rows.shared_status.eq("failure"), "shared_status_failure", ""

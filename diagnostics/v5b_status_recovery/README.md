@@ -4,6 +4,54 @@
 为 `f3f3469`。依赖现有 Bonito 子模块及其 `src/bonito/.venv`，仅使用一张显卡。
 通过 `GPU_ID` 指定物理显卡，进程内为 `cuda:0`。输入为可信的本地训练归档。
 
+## 短对照完成后的三个实验
+
+下列 `p0`、`p1`、`p2` 用于追加分析。原先的 `all` 和分阶段入口仍可使用。
+沿用上一轮路径配置，在仓库根目录执行。每次新实验取新名称。
+
+```bash
+export GPU_ID=1
+diag=diagnostics/v5b_status_recovery
+source_run=status-20261221T051414Z
+name="status-$(date -u +%Y%m%dT%H%M%SZ)"
+echo "$name"
+bash "$diag/run.sh" p0 --source "$source_run" --name "${name}-p0" --dry-run
+bash "$diag/run.sh" p1 --name "${name}-p1" --dry-run
+bash "$diag/run.sh" p2 --name "${name}-p2" --dry-run
+```
+
+预检通过后，同一终端执行需要的实验。两组训练各自串行运行 Sum 和 Mean。
+
+```bash
+bash "$diag/run.sh" p0 --source "$source_run" --name "${name}-p0" --run
+bash "$diag/run.sh" p1 --name "${name}-p1" --run
+bash "$diag/run.sh" p2 --name "${name}-p2" --run
+```
+
+- P0 在 CPU 上复核已有短对照的起点和两组终点。预检也会读取约 16 MiB
+  结果表并打印三路状态指标。正式执行将 `branches.tsv`、`calibration.tsv`
+  写至新目录。AUROC、Brier 和十等宽概率区间的 ECE 使用三分类 softmax
+  的判零概率。最后一箱包含 1，空箱省略。保留 failure，不拟合阈值或改写预测。
+- P1 依据 C5 归档中的来源记录，恢复原 C 第 3 轮权重、AdamW 和随机状态。
+  需要保留对应 C3 的模型、训练摘要和 `validation_0003.tsv`。两组分别跑
+  第 4 轮前 256 步，结束于 10,756 步。C3 是否已经退化要看起点激活记录。
+- P2 两组都从原 C5 重跑完整第 6 轮，结束于 21,000 步。每组 55,990 次长度
+  抽样和 3,500 次序列抽样，保留最后 6 条的长度批次。每组在第 256、1,024、
+  2,048、3,072 步保存 `step_*.pt`，第 3,500 步保存 `epoch_0006.pt`。
+  所有快照仅供诊断，均值组需恢复对应的池化上下文。
+- P1、P2 沿用同样的三项 loss、学习率和训练范围，均验证 6,996 条长度和
+  224 条参考 head。每 64 步及终点的 `trajectory.tsv` 使用固定 224 条长度
+  子集。两组的 `report/` 均包含三路状态指标和校准表。仅评价构建标称弱标签
+  一致性，不访问 test 信号，不自动跑第 7、8 轮。
+
+按单张 RTX 3090 估计，P1 约 0.6 GiB 等效 float32 信号、30–90 分钟，
+P2 至多约 3.6 GiB 等效信号、2–5 小时。另需读取两路清单和模型权重，
+两项合计建议预留 12 GiB 外部磁盘空间。共享盘耗时可能更长。实际信号量
+在正式运行的 `plan.json` 中记录。结果位于工作目录的
+`results/v5b_status_recovery/<name>-p0`、`<name>-p1`、`<name>-p2`。
+若分阶段执行，使用 `prepare --experiment p1` 和 `finish --experiment p1`
+等同名命令，P2 同理。中间权重不支持自动断点续跑。
+
 ## 换机器
 
 设置 `HOLYPOLY_WORK_ROOT`、`HOLYPOLY_DATA_ROOT`、`HOLYPOLY_POD5_ROOT`。

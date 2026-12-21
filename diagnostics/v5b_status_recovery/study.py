@@ -12,7 +12,7 @@ import numpy as np
 from cohort import ARCHIVE, NT, PROJECT, check, local_roots, read_json, sha
 from portable import input_paths, replay_inputs
 from run import write_json
-from status_replay import prepare
+from status_replay import add_predictions, prepare
 
 from holypoly.training.v5b_sampling import fingerprint
 
@@ -24,19 +24,23 @@ def utc():
     return datetime.now(UTC).isoformat()
 
 
-def select(study, frame, steps, per_nt):
-    """Take the same epoch-six prefix in each arm and fixed head validation IDs."""
-    study.epochs = 6
-    study._generate("C", 6)
-    check(0 < steps < study.draws["sequence"], "require a partial epoch")
+def select(study, frame, steps, per_nt, epoch=6):
+    """Take paired draws, including the unpadded final batch for a full epoch."""
+    study.epochs = epoch
+    study._generate("C", epoch)
+    check(0 < steps <= study.draws["sequence"], "invalid epoch length")
     sets = {}
     for key, source in (("length", study.records), ("sequence", study.sequences)):
         training = [row for row in source if row.split == "train"]
         valid = [row for row in source if row.split == "validation"]
         width = study.batch if key == "length" else 1
-        positions = study.indices[key][: steps * width]
+        draws = study.draws[key]
+        check(len(study.indices[key]) == draws, f"short {key} schedule")
+        count = min(steps * width, draws)
+        check((steps - 1) * width < count, "missing last training batch")
+        positions = study.indices[key][:count]
         records = [training[i] for i in positions]
-        check(len(records) == steps * width, "short training stream")
+        check(len(records) == count, "short training stream")
         sets[key + "_train"] = records
         if key == "length":
             check(
@@ -70,6 +74,52 @@ def select(study, frame, steps, per_nt):
     }
     check(train_ids.isdisjoint(frame.index), "train / validation overlap")
     return sets
+
+
+def earlier_job(paths, work, data, raw, frame, parent, plan):
+    """Use the C3 checkpoint identified by the C5 continuation's origin receipt."""
+    origin = parent["branch_origin"]
+    name = origin["parent_run_id"]
+    check(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name), "bad C3 run name")
+    folder = work / paths.results_dir / "training_evaluation" / name
+    path = work / paths.models_dir / name / "heads.epoch_0003.pt"
+    for source in (path, folder / "run_summary.json", folder / "validation_0003.tsv"):
+        check(
+            source.resolve() == source
+            and source.is_file()
+            and source.is_relative_to(work)
+            and not any(source.is_relative_to(root) for root in (PROJECT, raw, data)),
+            f"missing or unsafe C3 input {source}",
+        )
+    pilot = read_json(folder / "run_summary.json")
+    cfg = pilot["joint_config"]
+    schedule = dict(cfg["v5b"])
+    schedule.pop("study_budget", None)
+    schedule.pop("order_sha256")
+    later = dict(parent["joint_config"]["v5b"])
+    for key in ("order_sha256", "schedule_epochs", "ablation"):
+        later.pop(key)
+    check(
+        origin["epoch"] == pilot["completed_epoch"] == 3
+        and origin["global_step"] == 3 * schedule["draws_per_epoch"]["sequence"]
+        and pilot["run_id"] == name
+        and pilot["loss_config"] == parent["loss_config"]
+        and cfg == dict(parent["joint_config"], v5b=cfg["v5b"])
+        and schedule == later
+        and Path(origin["checkpoint"]).parts[-2:] == path.parts[-2:],
+        "C3 inputs or training configuration differ from C5 origin",
+    )
+    plan["input_sha256"]["C_e3"] = add_predictions(
+        frame, folder / "validation_0003.tsv", "C_e3"
+    )
+    plan["runs"].append(name)
+    return (
+        3,
+        path,
+        dict(
+            pilot, global_step=origin["global_step"], checkpoint_sha256=origin["sha256"]
+        ),
+    )
 
 
 def requests(sets, raw):
@@ -190,7 +240,8 @@ def options():
     parser.add_argument(
         "--dataset-dir", type=Path, default=Path("metadata/polyA2p5per-v5-a-70000")
     )
-    parser.add_argument("--steps", type=int, default=256)
+    parser.add_argument("--experiment", choices=("p1", "p2"))
+    parser.add_argument("--steps", type=int)
     parser.add_argument("--per-nt", type=int, default=32)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--run", action="store_true")
@@ -199,9 +250,8 @@ def options():
     args.full = True
     args.thresholds = [0.5, 0.7, 0.8, 0.9, 0.95, 0.99, 0.999]
     check(re.fullmatch("[0-9]+", os.environ["CUDA_VISIBLE_DEVICES"]), "select one GPU")
-    check(
-        args.steps > 0 and args.per_nt > 0, "expected positive steps and sample counts"
-    )
+    check(args.per_nt > 0, "expected positive sample count")
+    check(args.experiment != "p2" or args.steps is None, "P2 uses a full epoch")
     return args
 
 
@@ -209,7 +259,7 @@ def main():
     """Run the requested stages and preserve each independent receipt."""
     args = options()
     paths, work, data = local_roots(args.config)
-    _, frame, jobs, meta, raw, plan = prepare(args)
+    _, frame, jobs, meta, raw, plan = prepare(args, c_only=bool(args.experiment))
     out = work / paths.results_dir / "v5b_status_recovery" / args.name
     cache = work / paths.cache_dir / args.name
     for path in (out, cache):
@@ -221,10 +271,49 @@ def main():
         )
     parent = jobs["C_e5"][2]
     files = input_paths(args, parent, meta, work, data, raw)
-    check(
-        args.steps < parent["joint_config"]["v5b"]["draws_per_epoch"]["sequence"],
-        "require a partial epoch",
-    )
+    cfg = parent["joint_config"]
+    draws = cfg["v5b"]["draws_per_epoch"]
+    if args.experiment == "p1":
+        jobs = {"C_e3": earlier_job(paths, work, data, raw, frame, parent, plan)}
+    if args.experiment == "p2":
+        args.steps = draws["sequence"]
+    else:
+        args.steps = 256 if args.steps is None else args.steps
+        check(0 < args.steps < draws["sequence"], "require a partial epoch")
+    epoch, path, start = next(iter(jobs.values()))
+    if args.experiment:
+        plan.update(
+            experiment=args.experiment,
+            models=list(jobs),
+            start_epoch=epoch,
+            checkpoint_sha256=start["checkpoint_sha256"],
+            model_mib=round(
+                (path.stat().st_size + files["bonito_weights"].stat().st_size) / 2**20,
+                2,
+            ),
+            save_steps=([256, 1024, 2048, 3072] if args.experiment == "p2" else []),
+        )
+        check(all(0 < s < args.steps for s in plan["save_steps"]), "short P2 schedule")
+        print(
+            args.experiment,
+            "from",
+            path,
+            "to epoch",
+            epoch + 1,
+            "steps per arm",
+            args.steps,
+            "intermediate snapshots",
+            plan["save_steps"],
+        )
+        print(
+            "Training draws per arm",
+            min(args.steps * cfg["length_batch_size"], draws["length"]),
+            "length,",
+            args.steps,
+            "sequence",
+        )
+        if args.run and args.stage != "report":
+            check(sha(path) == start["checkpoint_sha256"], "changed starting weights")
     print(utc(), args.stage, "GPU", os.environ["CUDA_VISIBLE_DEVICES"])
     print("Work root", work, "POD5 root", raw, "Output", out, sep="\n")
     stages = {
@@ -294,7 +383,7 @@ def main():
         )
         print(utc(), common["gpu"], "checking input hashes and schedules")
         study = replay_inputs(parent, files, data, raw, cache)
-        sets = select(study, frame, args.steps, args.per_nt)
+        sets = select(study, frame, args.steps, args.per_nt, epoch + 1)
         by_file = requests(sets, raw)
         plan.update(
             output=str(out),

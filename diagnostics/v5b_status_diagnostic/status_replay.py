@@ -47,7 +47,32 @@ def smoke_rows(frame, batch_size):
     return frame.iloc[sorted(set(indices))].copy()
 
 
-def prepare(args):
+def add_predictions(frame, source, tag):
+    """Attach the archived regression and status only for identical validation rows."""
+    pred = table(source)
+    check(
+        pred.index.equals(frame.index)
+        and all(
+            pred[k].eq(frame[k]).all()
+            for k in (
+                NT,
+                FILE,
+                "split",
+                "label_source",
+                "quality_tier",
+                "speed_reliability",
+            )
+        )
+        and pred.shared_status.isin(CLASSES).all()
+        and np.isfinite(pred[PRED]).all(),
+        f"mismatched predictions {tag}",
+    )
+    frame[tag] = pred[PRED]
+    frame[tag + "_status"] = pred.shared_status
+    return sha(source)
+
+
+def prepare(args, *, c_only=False):
     """Check validation order, paired settings and paths without loading weights."""
     paths, work, data = local_roots(args.config)
     results = (work / paths.results_dir).resolve(strict=True)
@@ -55,7 +80,7 @@ def prepare(args):
     for item in (args.prefix, args.name):
         check(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", item), "bad run name")
     summaries = {}
-    for arm in ("C", "D3"):
+    for arm in ("C",) if c_only else ("C", "D3"):
         name = f"{args.prefix}-{arm}"
         summary = read_json(root / name / "run_summary.json")
         cfg = summary["joint_config"]
@@ -73,20 +98,22 @@ def prepare(args):
             f"unexpected continuation {name}",
         )
         summaries[arm] = summary
-    first, second = summaries.values()
+    first = summaries["C"]
     cfg = first["joint_config"]
     study = cfg["v5b"]
-    check(
-        second["joint_config"]
-        == dict(
-            cfg,
-            v5b=dict(study, ablation="D3"),
-            encoder_learning_rate=second["joint_config"]["encoder_learning_rate"],
+    if not c_only:
+        second = summaries["D3"]
+        check(
+            second["joint_config"]
+            == dict(
+                cfg,
+                v5b=dict(study, ablation="D3"),
+                encoder_learning_rate=second["joint_config"]["encoder_learning_rate"],
+            )
+            and first["loss_config"] == second["loss_config"]
+            and first["pod5_root"] == second["pod5_root"],
+            "incompatible C and D3 schedules or inputs",
         )
-        and first["loss_config"] == second["loss_config"]
-        and first["pod5_root"] == second["pod5_root"],
-        "incompatible C and D3 schedules or inputs",
-    )
     raw = (paths.resolve_pod5_root() or Path(first["pod5_root"])).resolve(strict=True)
     out = results / "v5b_status_diagnostic" / args.name
     check(
@@ -129,30 +156,12 @@ def prepare(args):
     frame = frame.join(quality_rows[[*FLAGS, "matching_spans"]])
     jobs = {}
     for arm, epoch in MODELS:
+        if arm not in summaries:
+            continue
         tag = f"{arm}_e{epoch}"
         run = summaries[arm]["run_id"]
         source = root / run / f"validation_{epoch:04d}.tsv"
-        pred = table(source)
-        check(
-            pred.index.equals(frame.index)
-            and all(
-                pred[k].eq(frame[k]).all()
-                for k in (
-                    NT,
-                    FILE,
-                    "split",
-                    "label_source",
-                    "quality_tier",
-                    "speed_reliability",
-                )
-            )
-            and pred.shared_status.isin(CLASSES).all()
-            and np.isfinite(pred[PRED]).all(),
-            f"mismatched predictions {tag}",
-        )
-        hashes[tag] = sha(source)
-        frame[tag] = pred[PRED]
-        frame[tag + "_status"] = pred.shared_status
+        hashes[tag] = add_predictions(frame, source, tag)
         path = work / paths.models_dir / run / f"heads.epoch_{epoch:04d}.pt"
         check(
             path.is_file()

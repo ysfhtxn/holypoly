@@ -106,7 +106,7 @@ def test_prefix():
         records=train + validation,
         sequences=train + validation,
         _generate=lambda arm, epoch: order.append((arm, epoch)),
-        draws={"sequence": 3},
+        draws={"sequence": 3, "length": 6},
         indices={"length": [4, 3, 1, 2, 0, 5], "sequence": [1, 4, 3]},
         seed=42,
         batch=2,
@@ -117,6 +117,14 @@ def test_prefix():
     assert [i.read_id for i in streams["length_train"]] == ["t4", "t3", "t1", "t2"]
     assert [i.read_id for i in streams["sequence_train"]] == ["t1", "t4"]
     assert len(streams["sequence_validation"]) == 2
+    study.draws["length"] = 5
+    study.indices["length"].pop()
+    full = select(study, frame, 3, 2, epoch=4)
+    assert order[-1] == ("C", 4)
+    assert len(full["sequence_train"]) == 3
+    assert [i.read_id for i in full["length_train"]] == ["t4", "t3", "t1", "t2", "t0"]
+    with pytest.raises(ValueError, match="invalid epoch length"):
+        select(study, frame, 4, 2)
 
 
 def test_activation_and_gradient_monitor():
@@ -366,3 +374,144 @@ def test_checkpoint_receipts(tmp_path, monkeypatch):
     (tmp_path / "C_e5" / "thresholds.tsv").write_text("changed")
     with pytest.raises(ValueError, match="changed legacy"):
         verify_c5(tmp_path, path, parent)
+
+
+def test_branch_calibration():
+    """Use actual pooling, tied ranks and three-way failure probabilities."""
+    from calibration import branch_metrics
+    from cohort import CLASSES
+
+    rows = pd.DataFrame(
+        {
+            NT: [0, 20],
+            "label_status": ["zero_nt", "poly_present"],
+            "model": "synthetic",
+            "location_status": ["zero_nt", "poly_present"],
+            "length_status": "failure",
+            "shared_status": ["zero_nt", "poly_present"],
+            "prob_zero_nt": [np.exp(2), 1] / (np.exp(2) + np.exp(1) + 1),
+        }
+    )
+    for i, lab in enumerate(CLASSES):
+        rows["location_logit_" + lab] = [[0, 4], [4, 0], [0, 0]][i]
+        rows["mean_length_logit_" + lab] = [0, 0, 2][i]
+    scores, bins = branch_metrics(rows, "mean")
+    assert [v["zero_auc"] for v in scores] == [1.0, 0.5, 1.0]
+    assert scores[1]["failures"] == 2 and scores[1]["lost_vs_location"] == 2
+    assert scores[1]["zero_ece"] == pytest.approx(0.5 - 1 / (np.exp(2) + 2))
+    assert scores[2]["zero_brier"] == pytest.approx(
+        ((rows.prob_zero_nt - [1.0, 0.0]) ** 2).mean()
+    )
+    assert sum(v["n"] for v in bins) == 6
+    rows["prob_zero_nt"] = 0.0
+    with pytest.raises(ValueError, match="shared probabilities"):
+        branch_metrics(rows, "mean")
+
+
+def test_last_short_batch(tmp_path, monkeypatch):
+    """Exercise P2's 3,500 paired steps without any optimizer or GPU updates."""
+    from contextlib import nullcontext
+
+    import control
+
+    from holypoly.training.losses import PolyLossWeights
+
+    updates = []
+    indices = []
+    saved = []
+
+    def fake_train(model, loader, heads, *args, global_step, **kwargs):
+        """Emulate monitored batches using only the sampler's integer positions."""
+        updates.clear()
+        for group in loader.batch_sampler:
+            indices.extend(group)
+            updates.append((len(group), 0, 0.1))
+        result = SimpleNamespace(
+            global_step=global_step + len(updates),
+            examples=len(loader.sampler),
+            losses=dict(length_loss=0, status_loss=0),
+        )
+        return result, dict(sequence_examples=len(heads))
+
+    monkeypatch.setattr(control, "train_joint_epoch", fake_train)
+    monkeypatch.setattr(control, "monitor", lambda head: nullcontext(updates))
+    monkeypatch.setattr(control, "verify_optimizer", lambda *args: None)
+    monkeypatch.setattr(control, "interim", lambda *args: dict(steps=args[-1]))
+    plan = dict(steps=3500, seed=42, save_steps=[256, 1024, 2048, 3072])
+    step = control.controlled_updates(
+        SimpleNamespace(length_head=None),
+        None,
+        dict(length_train=range(55990), sequence_train=range(3500)),
+        pd.DataFrame({NT: [20] * 32}),
+        "sum",
+        plan,
+        SimpleNamespace(epoch=5, global_step=17500),
+        dict(length_batch_size=16, lambda_basecall=0.1, gradient_clip_norm=2.0),
+        PolyLossWeights(),
+        None,
+        tmp_path,
+        saved.append,
+    )
+    assert indices == list(range(55990)) and step == 21000
+    assert saved == plan["save_steps"]
+    grads = pd.read_csv(tmp_path / "gradients.tsv", sep="\t")
+    assert len(grads) == 3500 and grads.n.iloc[-1] == 6
+
+
+@pytest.mark.parametrize(
+    "origin,n,step,filename",
+    [
+        (5, 3500, 256, "step_0256.pt"),
+        (5, 3500, 3500, "epoch_0006.pt"),
+        (3, 256, 256, "partial.pt"),
+    ],
+)
+def test_diagnostic_snapshot(origin, n, step, filename, tmp_path, monkeypatch):
+    """Never mislabel partial checkpoints or silently overwrite an old snapshot."""
+    import control
+
+    from holypoly.training.engine import CheckpointContext
+    from holypoly.training.losses import PolyLossWeights
+
+    def fake_checkpoint(path, *, epoch, global_step, context, **kwargs):
+        """Persist a tiny metadata fixture, without any weights or CUDA calls."""
+        torch.save(
+            dict(
+                epoch=epoch,
+                global_step=global_step,
+                optimizer_state_dict={"state": {1: 1}},
+                joint_config=context.joint_config,
+            ),
+            path,
+        )
+
+    monkeypatch.setattr(control, "save_checkpoint", fake_checkpoint)
+    context = CheckpointContext(
+        42,
+        "commit",
+        {},
+        "schema",
+        PolyLossWeights(),
+        "git",
+        joint_config={"v5b": {"draws_per_epoch": {"sequence": 3500}}},
+    )
+    kwargs = dict(
+        folder=tmp_path,
+        mode="mean",
+        plan=dict(streams={}, steps=n),
+        state=SimpleNamespace(epoch=origin, global_step=origin * 3500),
+        model=None,
+        optimizer=None,
+        context=context,
+        work=tmp_path,
+        data=tmp_path / "raw",
+    )
+    control.save_control(step, **kwargs)
+    saved = torch.load(tmp_path / filename, weights_only=True)
+    assert saved["global_step"] == origin * 3500 + step
+    assert saved["epoch"] == origin + int(step == 3500)
+    info = saved["joint_config"]["diagnostic_control"]
+    assert info["status_pooling"] == "mean" and info["completed_steps_in_epoch"] == step
+    assert info["epoch_complete"] == (step == 3500)
+    with pytest.raises(ValueError, match="existing snapshot"):
+        control.save_control(step, **kwargs)
