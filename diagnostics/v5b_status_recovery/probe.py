@@ -243,10 +243,14 @@ def run_probes(out, sets, reader, frame, jobs, meta, device, plan, info):
         folder = out / tag
         print(utc(), "restoring", tag)
         model, stats = restore(path, f"C{epoch}", summary, meta, model, device)
+        # Keep the weight digest separate from the TSV hashes consumed by report().
+        stats["checkpoint_sha256"] = stats.pop("sha256")
         cfg = summary["joint_config"]
         check(
             stats["global_step"] == epoch * cfg["v5b"]["draws_per_epoch"]["sequence"]
-            and (epoch != 5 or stats["sha256"] == summary["checkpoint_sha256"]),
+            and (
+                epoch != 5 or stats["checkpoint_sha256"] == summary["checkpoint_sha256"]
+            ),
             "wrong checkpoint",
         )
         rows = evaluate(model, dataset, frame, cfg["length_batch_size"], device)

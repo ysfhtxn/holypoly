@@ -202,20 +202,56 @@ def controlled_updates(
     return state.global_step + n
 
 
-def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, data):
-    """Pair the two runs and preserve branch-specific metadata in each checkpoint."""
+def verify_c5(out, path, parent):
+    """Validate C5 against current and legacy replay receipts."""
     replay = read_json(out / "probe.json")
+    saved = replay["models"]["C_e5"]
     check(
         replay["status"] == "complete"
-        and not replay["models"]["C_e5"]["audit"]["status_changed"]
-        and not replay["models"]["C_e5"]["audit"]["group_changed"],
+        and not saved["audit"]["status_changed"]
+        and not saved["audit"]["group_changed"],
         "inspect C5 decision differences before comparing training",
     )
-    _, path, parent = jobs["C_e5"]
     check(
-        sha(path) == parent["checkpoint_sha256"] == replay["models"]["C_e5"]["sha256"],
-        "C5 digest changed",
+        Path(saved["checkpoint"]).parts[-2:] == path.parts[-2:]
+        and saved["epoch"] == parent["completed_epoch"] == 5
+        and saved["global_step"] == parent["global_step"],
+        "C5 replay identity differs from training summary",
     )
+    digest = sha(path)
+    check(
+        digest == parent["checkpoint_sha256"], "C5 file differs from training summary"
+    )
+    if "checkpoint_sha256" in saved:
+        check(digest == saved["checkpoint_sha256"], "C5 file differs from replay")
+        return "training_summary_and_replay"
+
+    # Legacy probes verified C5 against the training summary before replacing
+    # sha256 with the table digests. Require the complete, unchanged audit.
+    folder = out / "C_e5"
+    files = {
+        "reads.tsv",
+        "exceptions.tsv",
+        "activation.tsv",
+        "thresholds.tsv",
+        "by_length.tsv",
+    }
+    check(
+        isinstance(saved.get("sha256"), dict)
+        and saved["sha256"].keys() == files
+        and read_json(folder / "audit.json") == saved
+        and all(sha(folder / name) == saved["sha256"][name] for name in files),
+        "incomplete or changed legacy C5 replay",
+    )
+    return "training_summary_and_legacy_audit"
+
+
+def run_control(out, sets, reader, frame, jobs, meta, device, plan, info, work, data):
+    """Pair the two runs and preserve branch-specific metadata in each checkpoint."""
+    _, path, parent = jobs["C_e5"]
+    info["c5_verification"] = verify_c5(out, path, parent)
+    info["checkpoint_sha256"] = parent["checkpoint_sha256"]
+    print(utc(), "C5 verified", info["c5_verification"])
     for name in ("model_config", "bonito_weights"):
         check(
             sha(Path(meta["files"][name])) == meta["sha256"][name],

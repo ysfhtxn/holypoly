@@ -280,3 +280,89 @@ def test_relocated_paths(tmp_path):
     assert mapped[0].pod5_path == raw / "x.pod5" and path.read_bytes() == original
     with pytest.raises(ValueError, match="outside"):
         relocated(old_raw / ".." / "x.pod5", old_raw, raw)
+
+
+def test_checkpoint_receipts(tmp_path, monkeypatch):
+    """Write a synthetic probe and exercise P3 on both receipt formats."""
+    import json
+
+    import probe
+    from cohort import sha
+    from control import verify_c5
+
+    path = tmp_path / "run-C" / "heads.epoch_0005.pt"
+    path.parent.mkdir()
+    path.write_bytes(b"fixture")
+    digest = sha(path)
+    parent = dict(
+        checkpoint_sha256=digest,
+        completed_epoch=5,
+        global_step=17500,
+        joint_config={
+            "length_batch_size": 16,
+            "v5b": {"draws_per_epoch": {"sequence": 3500}},
+        },
+    )
+    meta = dict(
+        files=dict.fromkeys(["bonito_weights", "model_config"], str(path)),
+        sha256=dict.fromkeys(["bonito_weights", "model_config"], digest),
+    )
+    frame = pd.DataFrame({NT: [20], "C_e5": [19.0], "C_e5_status": ["poly_present"]})
+    rows = pd.DataFrame(
+        {
+            NT: [20],
+            "predicted_nt": [19.0],
+            "prob_zero_nt": [0.1],
+            "shared_status": ["poly_present"],
+        }
+    )
+
+    def fake_restore(*args):
+        """Match the original frame loader's weight digest field."""
+        return object(), dict(
+            checkpoint=str(path), sha256=digest, epoch=5, global_step=17500
+        )
+
+    def fake_summary(folder, *args):
+        """Make the table artifacts without loading any real weights."""
+        for name in ["thresholds.tsv", "by_length.tsv", "activation.tsv"]:
+            (folder / name).write_text("fixture")
+        return []
+
+    monkeypatch.setattr(probe, "restore", fake_restore)
+    monkeypatch.setattr(probe, "PolyTrainingDataset", lambda *_: [])
+    monkeypatch.setattr(probe, "evaluate", lambda *_: rows)
+    monkeypatch.setattr(probe, "summarize", fake_summary)
+    info = dict(status="complete")
+    probe.run_probes(
+        tmp_path,
+        {"length_validation": []},
+        None,
+        frame,
+        {"C_e5": (5, path, parent)},
+        meta,
+        None,
+        {"thresholds": [0.7]},
+        info,
+    )
+    saved = info["models"]["C_e5"]
+    receipt = tmp_path / "probe.json"
+    receipt.write_text(json.dumps(info))
+    assert saved["checkpoint_sha256"] == digest and len(saved["sha256"]) == 5
+    assert verify_c5(tmp_path, path, parent) == "training_summary_and_replay"
+    saved["checkpoint_sha256"] = "0" * 64
+    receipt.write_text(json.dumps(info))
+    with pytest.raises(ValueError, match="differs from replay"):
+        verify_c5(tmp_path, path, parent)
+
+    del saved["checkpoint_sha256"]
+    receipt.write_text(json.dumps(info))
+    (tmp_path / "C_e5" / "audit.json").write_text(json.dumps(saved))
+    assert verify_c5(tmp_path, path, parent) == "training_summary_and_legacy_audit"
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="differs from training summary"):
+        verify_c5(tmp_path, path, parent)
+    path.write_bytes(b"fixture")
+    (tmp_path / "C_e5" / "thresholds.tsv").write_text("changed")
+    with pytest.raises(ValueError, match="changed legacy"):
+        verify_c5(tmp_path, path, parent)
