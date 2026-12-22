@@ -9,6 +9,8 @@ from interventions import INSERTIONS, streams
 from measures import save_table
 
 BLOCK = INSERTIONS[0]
+LENGTH_ATOL_NT = 0.01
+FRAME_ATOL = 0.001
 
 
 def cuts_for(row, stride):
@@ -116,37 +118,115 @@ def difference(row, before, after, cut, extra, level, position, method, radius):
     return data, profiles
 
 
-def probe_batch(model, batch, rows, frames, stride, device, stages):
+def baseline_deltas(rows, frames, observed, predictions, width, role):
+    """Measure valid-frame differences on unique reads, excluding batch fillers."""
+    audit = []
+    for i, row in enumerate(rows.itertuples()):
+        gate, rate = observed[i]
+        old_gate, old_rate = frames[row.Index]
+        check(
+            gate.shape == old_gate.shape and rate.shape == old_rate.shape,
+            "archived frame count changed",
+        )
+        dg = np.abs(gate - old_gate)
+        dr = np.abs(rate - old_rate)
+        delta = abs(float(predictions[i]) - row.predicted_nt)
+        audit.append(
+            dict(
+                read_id=row.Index,
+                role=role,
+                batch_size=width,
+                length_abs_nt=delta,
+                gate_max_abs=dg.max(),
+                gate_peak_frame=dg.argmax(),
+                rate_max_abs=dr.max(),
+                rate_peak_frame=dr.argmax(),
+                gate_above=int((dg > FRAME_ATOL).sum()),
+                rate_above=int((dr > FRAME_ATOL).sum()),
+                passed=delta <= LENGTH_ATOL_NT
+                and dg.max() <= FRAME_ATOL
+                and dr.max() <= FRAME_ATOL,
+            )
+        )
+    return pd.DataFrame(audit)
+
+
+def baseline_summary(audit):
+    """Show peak errors and failed read counts without printing read IDs."""
+    return (
+        f"baseline {audit.role.iloc[0]} batch={audit.batch_size.iloc[0]} "
+        f"max_delta_nt={audit.length_abs_nt.max():.7g} "
+        f"gate={audit.gate_max_abs.max():.7g} rate={audit.rate_max_abs.max():.7g} "
+        f"failed={int((~audit.passed).sum())}/{len(audit)}"
+    )
+
+
+def probe_batch(
+    model, batch, rows, frames, stride, device, stages, *, width=None, audit_path=None
+):
     """Hold the original s_local and checkpoint fixed in every paired contrast."""
+    import torch
+
     from holypoly.models.tcn_heads import DILATIONS
 
     radius = 2 * sum(DILATIONS)
     check(tuple(rows.index) == batch.read_ids, "changed read order")
+    size = len(rows)
+    width = size if width is None else width
+    check(0 < size <= width and rows.index.is_unique, "invalid probe batch")
     x = batch.signal.to(device)
     mask = batch.raw_padding_mask.to(device)
     speed = batch.s_local.to(device)
-    natural = model.forward_poly(x, mask, s_local=speed)
-    n = rows.valid_frames.to_numpy()
-    original = streams(natural.length, n)
-    check(
-        np.allclose(
-            natural.length.length_nt.cpu().numpy(), rows.predicted_nt, rtol=0, atol=0.01
-        ),
-        "baseline replay drift",
-    )
-    for uid, values in zip(rows.index, original, strict=True):
-        check(
-            np.allclose(values, frames[uid], rtol=0, atol=0.001),
-            "baseline Gate/Rate drift",
+    inputs = rows
+    audits = []
+    if size < width:
+        # Measure the old small-batch path only for diagnosis. No perturbation uses it.
+        short = model.forward_poly(x, mask, s_local=speed).length
+        audits.append(
+            baseline_deltas(
+                rows,
+                frames,
+                streams(short, rows.valid_frames.to_numpy()),
+                short.length_nt.cpu().numpy(),
+                size,
+                "short_diagnostic",
+            )
         )
-    donors = rows.cut_frame.tolist()
-    positions = pd.DataFrame([cuts_for(r, stride) for r in rows.itertuples()])
+        del short
+        # Match the archived GPU batch shape without reading additional POD5 IDs.
+        # The v5 encoder in eval mode processes each read independently.
+        slots = np.arange(width) % size
+        index = torch.as_tensor(slots, device=x.device)
+        x, mask, speed = (v.index_select(0, index) for v in (x, mask, speed))
+        inputs = rows.iloc[slots]
+    natural = model.forward_poly(x, mask, s_local=speed)
+    n = inputs.valid_frames.to_numpy()
+    original = streams(natural.length, n)
+    baseline = baseline_deltas(
+        rows,
+        frames,
+        original,
+        natural.length.length_nt.cpu().numpy(),
+        width,
+        "probe",
+    )
+    audits.append(baseline)
+    if audit_path is not None:
+        save_table(pd.concat(audits, ignore_index=True), audit_path)
+        for audit in audits:
+            print(baseline_summary(audit))
+    check(
+        baseline.passed.all(),
+        f"baseline replay drift: {baseline_summary(baseline)}, audit={audit_path}",
+    )
+    donors = inputs.cut_frame.tolist()
+    positions = pd.DataFrame([cuts_for(r, stride) for r in inputs.itertuples()])
     results, profiles = [], []
 
     def record(values, cuts, level, position, method, extra):
         """Never score manipulated inputs against the original nominal lengths."""
         for row, old, new, cut in zip(
-            rows.itertuples(), original, values, cuts, strict=True
+            rows.itertuples(), original[:size], values[:size], cuts[:size], strict=True
         ):
             entry, detail = difference(
                 row, old, new, cut, extra, level, position, method, radius
@@ -208,6 +288,8 @@ def run_probes(out, panel, frames, plan, device, stages):
     model, scalars = restore(plan, device)
     check(np.allclose(scalars["alpha"], panel.alpha), "alpha changed")
     dataset, _ = signals(panel, plan, out)
+    audit_dir = out / "baseline"
+    audit_dir.mkdir()
     rows, profiles = [], []
     with torch.no_grad():
         for start in range(0, len(panel), plan["batch"]):
@@ -225,6 +307,8 @@ def run_probes(out, panel, frames, plan, device, stages):
                 plan["model_config"]["poly_stride"],
                 device,
                 stages,
+                width=plan["batch"],
+                audit_path=audit_dir / f"batch_{start:04d}.tsv",
             )
             rows.extend(items)
             profiles.extend(bins)

@@ -119,9 +119,8 @@ def test_p4_sources(tmp_path):
     ].tolist() == [200, 300]
 
 
-@torch.no_grad()
-def test_probe_levels_and_positions(tmp_path):
-    """Exact integral duplication is additive and distant TCN features stay local."""
+def probe_inputs(tmp_path):
+    """Make a two-read panel and its archived baseline from synthetic signals."""
     model = toy_model("original")
     records = toy_records(tmp_path)
     data = {r.read_id: torch.randn(r.raw_signal_length) for r in records}
@@ -140,6 +139,13 @@ def test_probe_levels_and_positions(tmp_path):
     original = dict(
         zip(frame.index, streams(y.length, frame.valid_frames.to_numpy()), strict=True)
     )
+    return model, batch, panel, original
+
+
+@torch.no_grad()
+def test_probe_levels_and_positions(tmp_path):
+    """Exact integral duplication is additive and distant TCN features stay local."""
+    model, batch, panel, original = probe_inputs(tmp_path)
     rows, profiles = probe_batch(model, batch, panel, original, 6, "cpu", STAGES)
     assert len(rows) == 66 and profiles
     df = pd.DataFrame(rows)
@@ -161,6 +167,42 @@ def test_probe_levels_and_positions(tmp_path):
     panel["predicted_nt"] += 1
     with pytest.raises(ValueError, match="drift"):
         probe_batch(model, batch, panel, original, 6, "cpu", STAGES)
+
+
+@torch.no_grad()
+def test_smoke_batch_replay(tmp_path, monkeypatch):
+    """Simulate short-batch drift and reject discrepancies in the aligned replay."""
+    model, batch, panel, original = probe_inputs(tmp_path)
+    forward = model.forward_poly
+    sizes = []
+
+    def changed_short(x, mask, *, s_local):
+        """Inject a single short-batch error without changing the full replay."""
+        sizes.append(len(x))
+        out = forward(x, mask, s_local=s_local)
+        if len(x) == len(panel):
+            out.length.frame_rate[0, 7] += 0.01
+        return out
+
+    monkeypatch.setattr(model, "forward_poly", changed_short)
+    log = tmp_path / "baseline.tsv"
+    args = (model, batch, panel, original, 6, "cpu", STAGES)
+    rows, _ = probe_batch(*args, width=5, audit_path=log)
+    assert sizes[0] == 2 and set(sizes[1:]) == {5}
+    assert pd.DataFrame(rows).groupby("read_id").size().tolist() == [33, 33]
+    audit = pd.read_csv(log, sep="\t")
+    assert len(audit) == 4
+    assert audit.loc[audit.role == "probe", "passed"].all()
+    assert audit.loc[~audit.passed, "rate_peak_frame"].tolist() == [7]
+    original["toy_1"][0][8] += 0.002
+    failed = tmp_path / "failed.tsv"
+    sizes.clear()
+    with pytest.raises(ValueError, match="drift.*batch=5"):
+        probe_batch(*args, width=5, audit_path=failed)
+    assert sizes == [2, 5]
+    audit = pd.read_csv(failed, sep="\t")
+    bad = audit[(audit.role == "probe") & ~audit.passed]
+    assert bad.gate_above.tolist() == [1] and bad.gate_peak_frame.tolist() == [8]
 
 
 def test_splice():
