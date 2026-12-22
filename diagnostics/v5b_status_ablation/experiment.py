@@ -111,8 +111,12 @@ def required_records(sixth, stages, width, steps, slots):
 class Inputs:
     """Resolve the trusted archive without modifying its cache, outputs or models."""
 
-    def __init__(self, args):
+    family = "v5b_status_ablation"
+    cache_prefix = "ablation-"
+
+    def __init__(self, args, *, pilot_epochs=(1,)):
         self.args = args
+        self.pilot_epochs = pilot_epochs if "p4" in args.stages else ()
         paths, self.work, self.data = local_roots(args.config)
         roots = (PROJECT, self.data)
         results = self.work / paths.results_dir
@@ -145,9 +149,11 @@ class Inputs:
         )
         self.raw = paths.resolve_pod5_root() or Path(plan["pod5_root"]).resolve()
         roots = (*roots, self.raw)
-        self.out = safe(results / "v5b_status_ablation" / args.name, self.work, roots)
+        self.out = safe(results / self.family / args.name, self.work, roots)
         self.cache = safe(
-            self.work / paths.cache_dir / ("ablation-" + args.name), self.work, roots
+            self.work / paths.cache_dir / (self.cache_prefix + args.name),
+            self.work,
+            roots,
         )
         check(
             not self.out.exists() and not self.cache.exists(), "choose a fresh --name"
@@ -207,7 +213,7 @@ class Inputs:
         )
         if any(stage in args.stages for stage in ("p1", "p2")):
             self.jobs = list(snapshots(plan, self.train, self.source))
-        if "p4" in args.stages:
+        if self.pilot_epochs:
             pilot_name = self.parent["branch_origin"]["parent_run_id"]
             check(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._-]*", pilot_name), "bad pilot")
             pilot = read_json(
@@ -228,7 +234,11 @@ class Inputs:
                 "different C pilot",
             )
             self.initial = pilot["initial_parameters_sha256"]
-            self.epoch_one = first["v5b"]["order_sha256"][0]
+            self.pilot_orders = first["v5b"]["order_sha256"]
+            check(
+                all(1 <= e <= len(self.pilot_orders) for e in self.pilot_epochs),
+                "pilot schedule unavailable",
+            )
         self.entries = []
         if args.signals == "cache":
             self.prior_cache = safe(
@@ -255,13 +265,15 @@ class Inputs:
             args.signals,
         )
         print(
-            "P2 batches",
-            args.gradient_batches,
-            "P3/P4 steps per arm",
+            "Training steps per epoch per arm",
             self.steps,
+            "pilot epochs",
+            self.pilot_epochs,
             "physical GPU",
             os.getenv("CUDA_VISIBLE_DEVICES") or "not selected",
         )
+        if "p2" in args.stages:
+            print("P2 batches", args.gradient_batches)
 
     def prepare_signals(self):
         """Verify all schedules before reading signals. Reuse each calibrated read."""
@@ -277,14 +289,19 @@ class Inputs:
         needed = required_records(
             sixth, args.stages, self.cfg["length_batch_size"], self.steps, self.slots
         )
-        if "p4" in args.stages:
-            self.first = select(study, self.frame, self.steps, plan["per_nt"], 1)
-            self.index_orders[1] = self.epoch_one
+        self.pilot_streams = {}
+        for epoch in self.pilot_epochs:
+            selected = select(study, self.frame, self.steps, plan["per_nt"], epoch)
+            self.pilot_streams[epoch] = selected
+            if epoch == 1:
+                self.first = selected
+            self.index_orders[epoch] = self.pilot_orders[epoch - 1]
             check(
-                {k: fingerprint(v) for k, v in study.indices.items()} == self.epoch_one,
-                "pilot epoch-one schedule changed",
+                {k: fingerprint(v) for k, v in study.indices.items()}
+                == self.index_orders[epoch],
+                f"pilot epoch {epoch} schedule changed",
             )
-            for k, rows in self.first.items():
+            for k, rows in selected.items():
                 if k.endswith("validation"):
                     check(
                         order({k: rows})[k] == plan["streams"][k],
@@ -327,6 +344,39 @@ def git(repo):
     return subprocess.check_output(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
     ).strip()
+
+
+def prepare_device(inputs, info):
+    """Set up isolated runtime caches and a verified single-device signal reader."""
+    gpu = os.getenv("CUDA_VISIBLE_DEVICES", "")
+    check(re.fullmatch("[0-9]+", gpu), "select one physical GPU_ID")
+    inputs.cache.mkdir(parents=True)
+    for key in (
+        "TMPDIR",
+        "XDG_CACHE_HOME",
+        "CUDA_CACHE_PATH",
+        "TORCH_HOME",
+        "TORCHINDUCTOR_CACHE_DIR",
+        "TRITON_CACHE_DIR",
+        "TORCH_EXTENSIONS_DIR",
+    ):
+        dest = inputs.cache / key
+        dest.mkdir()
+        os.environ[key] = str(dest)
+    import torch
+
+    from holypoly.training.engine import require_single_cuda_device
+
+    inputs.device = torch.device("cuda:0")
+    require_single_cuda_device(inputs.device)
+    check(torch.cuda.device_count() == 1, "select exactly one GPU")
+    info.update(
+        gpu=torch.cuda.get_device_name(0),
+        physical_gpu=gpu,
+        torch=str(torch.__version__),
+        cuda=torch.version.cuda,
+    )
+    inputs.reader = inputs.prepare_signals()
 
 
 def main():
@@ -383,34 +433,9 @@ def main():
                 frame_audit(inputs.source, plan, inputs.train, folder, args.frame_edges)
             else:
                 if not ready:
-                    inputs.cache.mkdir(parents=True)
-                    for key in (
-                        "TMPDIR",
-                        "XDG_CACHE_HOME",
-                        "CUDA_CACHE_PATH",
-                        "TORCH_HOME",
-                        "TORCHINDUCTOR_CACHE_DIR",
-                        "TRITON_CACHE_DIR",
-                        "TORCH_EXTENSIONS_DIR",
-                    ):
-                        dest = inputs.cache / key
-                        dest.mkdir()
-                        os.environ[key] = str(dest)
-                    import torch
+                    prepare_device(inputs, info)
                     from operations import run_gpu
 
-                    from holypoly.training.engine import require_single_cuda_device
-
-                    inputs.device = torch.device("cuda:0")
-                    require_single_cuda_device(inputs.device)
-                    check(torch.cuda.device_count() == 1, "select exactly one GPU")
-                    info.update(
-                        gpu=torch.cuda.get_device_name(0),
-                        physical_gpu=gpu,
-                        torch=str(torch.__version__),
-                        cuda=torch.version.cuda,
-                    )
-                    inputs.reader = inputs.prepare_signals()
                     ready = True
                 run_gpu(stage, folder, inputs, info)
             write_json(
