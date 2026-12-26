@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P0 · 原有信号的逐帧变化</title>
+<style>
+body{background:#f3f6f9;color:#19364b;font:16px/1.6 system-ui,sans-serif;margin:auto;max-width:1450px;padding:1.4rem}
+h1{font-size:24px}main{background:#fff;border:1px solid #d8e0e9;border-radius:12px;padding:1rem}
+select{font:inherit;color:inherit;background:white;padding:.2rem;border:1px solid #becbd6;border-radius:5px}
+header{display:flex;flex-wrap:wrap;gap:1rem}small,p{color:#42596b}output{font:14px/1.5 monospace;min-height:42px;display:block;overflow-wrap:anywhere}
+section{overflow:auto;max-height:65vh}canvas{display:block;cursor:crosshair}
+</style>
+<h1>延长信号后，原有帧的贡献如何变化？</h1>
+<main>
+<header>
+<select id="arm" aria-label="模型与次数"></select>
+<select id="metric" aria-label="测量"><option value="drop">Gate 变化</option><option value="delta">长度贡献变化</option></select>
+<select id="anchor" aria-label="对齐"><option value="start">按原始起点对齐</option><option value="cut">按插入点对齐</option><option value="end">按原始末端对齐</option></select>
+<select id="zoom" aria-label="每帧宽度"><option value="1">1 像素 / 帧</option><option value="3" selected>3 像素 / 帧</option><option value="6">6 像素 / 帧</option></select>
+</header>
+<p><b style="color:#b23516">■ 减少</b>　<b style="color:#126398">■ 增加</b>　白色为无变化，灰底为无有效帧，黑点标出插入点。颜色在绝对值达到 1 时饱和。</p>
+<output id="details">移动指针查看 read、帧号与变化量。横向滚动查看长信号。</output>
+<section><canvas id="plot"></canvas></section>
+<small>每行一条 read，先按标称长度再按有效帧数排序。每列一帧，仅展示相同原始信号坐标上的变化，不包含插入段。悬停读数为延长后减延长前。标称长度是弱标签。</small>
+</main>
+<script>
+"use strict";
+const data=__DATA__;
+const by=id=>document.getElementById(id),canvas=by('plot'),ctx=canvas.getContext("2d");
+const arm=by("arm"),anchor=by("anchor"),metric=by("metric"),zoom=by("zoom");
+for(const name of Object.keys(data)) arm.add(new Option(name,name));
+const origin=r=>anchor.value==="start"?0:anchor.value==="cut"?r.cut:r.drop.length;
+const change=(r,k)=>metric.value==="drop"?-r.drop[k]:r.delta[k];
+let rows,left,pixel;
+function draw(){
+ rows=data[arm.value];pixel=Number(zoom.value);
+ left=Math.max(...rows.map(origin));
+ const right=Math.max(...rows.map(r=>r.drop.length-origin(r)));
+ canvas.width=(left+right)*pixel+106;canvas.height=rows.length*10+34;
+ ctx.fillStyle="#e7eef2";ctx.fillRect(0,0,canvas.width,canvas.height);
+ ctx.fillStyle="#213748";ctx.font="11px system-ui";
+ for(let i=Math.ceil(-left/40)*40;i<=right;i+=40)ctx.fillText(String(i),84+(i+left)*pixel,15);
+ rows.forEach((r,i)=>{
+  const x=84+(left-origin(r))*pixel,y=24+10*i;
+  if(i===0||r.n!==rows[i-1].n||i%8===0){ctx.fillStyle="#213748";ctx.fillText(r.n+" nt  #"+(i+1),2,y+8)}
+  for(let j=0;j<r.drop.length;j++){
+   const v=change(r,j),f=Math.min(1,Math.abs(v)),target=v<0?[184,55,21]:[17,98,152];
+   ctx.fillStyle="rgb("+target.map(t=>Math.round(255-(255-t)*f)).join(",")+")";
+   ctx.fillRect(x+j*pixel,y,pixel,9);
+  }
+  ctx.fillStyle="#102a3b";ctx.fillRect(x+r.cut*pixel,y,2,3)
+ });
+}
+canvas.onmousemove=e=>{
+ const r=rows[Math.floor((e.offsetY-24)/10)];
+ if(!r)return;
+ const j=Math.floor((e.offsetX-84)/pixel)-left+origin(r);
+ by("details").textContent=j>=0&&j<r.drop.length?r.id+"　"+r.n+" nt　原始帧 "+j+"　插入点 "+r.cut+"　ΔGate "+(-r.drop[j]).toFixed(5)+"　Δ长度 "+r.delta[j].toFixed(5)+" nt":"";
+};
+arm.onchange=metric.onchange=anchor.onchange=zoom.onchange=draw;
+draw();
+</script></html>
