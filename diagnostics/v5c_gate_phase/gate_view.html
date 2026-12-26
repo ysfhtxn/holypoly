@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>V5-C · 逐帧 Gate</title>
+<style>
+body{background:#f1f5fa;color:#182f46;font:16px/1.5 system-ui,sans-serif;margin:0}
+main{max-width:1110px;margin:3vh auto;padding:0 18px}
+h1{font-size:24px;margin:0 0 .6em}
+section{background:white;border:1px solid #d7e0eb;border-radius:14px;padding:18px}
+header,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+select,button,input{font:inherit;border-radius:6px;border:1px solid #b9c9d7;padding:5px;background:white;color:inherit;max-width:100%}
+button{padding:5px 12px;cursor:pointer}
+button:hover{background:#eef3fa}
+input{flex:1;min-width:140px;accent-color:#173a61}
+svg{width:100%;display:block;font-size:14px;font-variant-numeric:tabular-nums}
+p{font-size:14px;color:#465c73;margin:12px 0 4px}
+#meta{font-variant-numeric:tabular-nums}
+</style>
+<main>
+<h1>V5-C　同一条 read 的四组 Gate</h1>
+<section>
+<header>
+<select id="read" aria-label="选择 read"></select>
+<button id="prev" aria-label="上一条">←</button><button id="next" aria-label="下一条">→</button>
+<label>窗口 <select id="size"><option value="32">32 帧</option><option value="64" selected>64 帧</option><option value="128">128 帧</option><option value="0">全长</option></select></label>
+</header>
+<p id="meta"></p>
+<svg viewBox="0 0 1060 532" role="img" aria-label="四组 Gate 逐帧曲线"></svg>
+<footer>起始帧 <input type="range" min="0" value="0" step="1" id="start" aria-label="起始帧"><output id="position"></output></footer>
+<p><b style="color:#00796e">● 偶数帧</b>　<b style="color:#b04d16">● 奇数帧</b>　纵轴为 Gate 概率，虚线为 0.5。横轴从候选起点 0 开始，右侧为当前窗口各相位均值。</p>
+</section>
+<p>连续高低交替支持相位选择。水平线接近 0.5 表示各帧都部分开放。切换短窗口可避免长序列曲线挤在一起。标称长度是构建级弱标签。图中概率保留六位小数，精确值见 p1_frames.tsv。</p>
+</main>
+<script>
+"use strict";
+const data=__FRAME_DATA__;
+const $=id=>document.getElementById(id);
+const ids=Object.keys(data), sel=$("read"), slider=$("start"), size=$("size");
+for(const id of ids) sel.add(new Option(data[id].nt+" nt · "+id,id));
+const colors=["#00796e","#b04d16"];
+function draw() {
+  const r=data[sel.value], series=Object.entries(r.gate), n=series[0][1].length;
+  const w=Math.min(n,Number(size.value)||n);
+  slider.max=n-w;
+  const a=Math.min(Number(slider.value),n-w), b=a+w;
+  $("meta").textContent="标称 "+r.nt+" nt　·　有效帧 "+n+"　·　当前原始样本 ["+(r.start+a*6)+", "+Math.min(r.end,r.start+b*6)+")";
+  $("position").textContent=a+" – "+(b-1);
+  const x=i=>84+(i-a)*792/(w-1);
+  let svg="";
+  const label=(x,y,v,color="#465c73",anchor="start")=>'<text x="'+x+'" y="'+y+'" fill="'+color+'" text-anchor="'+anchor+'">'+v+'</text>';
+  series.forEach(([model,g],j)=>{
+    const top=20+122*j, y=v=>top+(1-v)*94;
+    const sum=[0,0], count=[0,0];
+    let points="", dots="";
+    svg+=label(4,top+52,model.toUpperCase(),"#162d4b");
+    for(const p of [0,0.5,1]) {
+      svg+=label(69,y(p)+5,p,"#52677b","end");
+      svg+='<path d="M84 '+y(p)+' h792" stroke="#c7d5df" stroke-dasharray="'+(p===0.5?'4 5':'none')+'"/>';
+    }
+    for(let i=a;i<b;i++){
+      sum[i%2]+=g[i]; count[i%2]++;
+      points+=x(i)+","+y(g[i])+" ";
+      dots+='<circle cx="'+x(i)+'" cy="'+y(g[i])+'" r="'+Math.min(3.5,310/w)+'" fill="'+colors[i%2]+'"><title>'+i+" · "+g[i]+'</title></circle>';
+    }
+    svg+='<polyline points="'+points+'" fill="none" stroke="#546c82" stroke-width="1.35"/>'+dots;
+    for(const p of [0,1]) svg+=label(912,top+38+27*p,(p?"奇　":"偶　")+(sum[p]/count[p]).toFixed(4),colors[p]);
+  });
+  const ticks=Math.min(8,w-1);
+  for(let i=0;i<=ticks;i++){
+    const k=a+Math.round((w-1)*i/ticks);
+    svg+=label(x(k),510,k,"#465c73","middle");
+  }
+  document.querySelector("svg").innerHTML=svg;
+}
+sel.onchange=()=>{slider.value=0;draw()};
+$("prev").onclick=()=>{sel.selectedIndex=(sel.selectedIndex+ids.length-1)%ids.length; sel.onchange()};
+$("next").onclick=()=>{sel.selectedIndex=(sel.selectedIndex+1)%ids.length; sel.onchange()};
+slider.oninput=size.onchange=draw;
+draw();
+</script>
+</html>
