@@ -236,6 +236,41 @@ def test_gradient_state(tmp_path):
     assert not model.length_head.gate_proj._forward_hooks
 
 
+def test_preserved_batch_per_read(tmp_path):
+    """Check original batch width, partial batches and isolated parameter gradients."""
+    job, model, data = synthetic(tmp_path)
+    job.gradients = job.gradients.iloc[[3, 1, 0, 2]]
+    job.plan["batch"] = 1
+    single = replay.gradients(job, model, "c2", data, "cpu")
+    job.plan["batch"] = 3
+    shapes = []
+
+    def record(_module, inputs):
+        """Record the actual native encoder batch size."""
+        shapes.append(inputs[0].shape[0])
+
+    with model.basecaller.encoder.conv.register_forward_pre_hook(record):
+        grouped = replay.gradients(job, model, "c2", data, "cpu")
+    assert shapes == [3, 3]
+    assert grouped[ID].equals(single[ID])
+    assert grouped.batch_slot.tolist() == [0, 1, 2, 0]
+    assert grouped.forward_batch.eq(3).all()
+    for name in (
+        "weighted_loss",
+        "d_loss_d_nt",
+        "gate_grad_l2",
+        "tcn_grad_l2",
+        "transformer_grad_l2",
+        "gate_param_l2",
+        "tcn_param_l2",
+        "transformer_param_l2",
+        "d_loss_d_log_alpha",
+    ):
+        np.testing.assert_allclose(
+            grouped[name], single[name], atol=1e-6, rtol=1e-4, err_msg=name
+        )
+
+
 def test_pipeline(monkeypatch, tmp_path):
     """Exercise the entire analysis and the completion receipt with CPU fixtures."""
     job, model, data = synthetic(tmp_path / "out")

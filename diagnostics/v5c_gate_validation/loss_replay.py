@@ -1,6 +1,7 @@
 """Share frozen early features and differentiate the original length term per read."""
 
 from contextlib import ExitStack
+from dataclasses import fields, replace
 from itertools import chain
 
 import numpy as np
@@ -98,13 +99,15 @@ def l2(tensors):
     return torch.stack([v.double().square().sum() for v in tensors]).sum().sqrt()
 
 
-def one_gradient(model, tag, row, data, criterion, device):
-    """Trace one real weighted length loss. No averaging across different reads."""
-    modules, params = gradient_groups(model)
+def batch_forward(model, modules, data, rows, device, batch):
+    """Preserve the archived inference shape even for a partial diagnostic panel."""
+    # Bonito v5 in eval mode has independent reads. Repeat the final input only
+    # to fill unused batch slots, which are never selected for loss or reporting.
+    slots = np.minimum(np.arange(batch), len(rows) - 1)
+    speed = torch.tensor(
+        rows.s_local.to_numpy()[slots], dtype=torch.float32, device=device
+    )
     captured = {}
-    target = getattr(row, NT)
-    label = ReadStatus.ZERO_NT if target == 0 else ReadStatus.POLY_PRESENT
-    speed = torch.tensor([row.s_local], dtype=torch.float32, device=device)
     with ExitStack() as stack:
         for name, module in modules.items():
 
@@ -113,7 +116,37 @@ def one_gradient(model, tag, row, data, criterion, device):
                 captured[key] = output
 
             stack.enter_context(module.register_forward_hook(grab))
-        out = forward(model, data, np.array([row.samples]), speed)
+        out = forward(model, data[slots], rows.samples.to_numpy()[slots], speed)
+    check(set(captured) == set(modules), "missing gradient hook")
+    return out, [captured[key] for key in modules], speed
+
+
+def read_output(out, sl):
+    """Slice the batch axis without detaching the loss from the original graph."""
+
+    def select(part):
+        """Keep scalar integral parameters and optional fields unchanged."""
+        updates = {}
+        for field in fields(part):
+            value = getattr(part, field.name)
+            if isinstance(value, torch.Tensor) and value.ndim:
+                updates[field.name] = value[sl]
+        return replace(part, **updates)
+
+    return replace(
+        select(out), length=select(out.length), location=select(out.location)
+    )
+
+
+def one_gradient(
+    model, tag, row, criterion, params, batch_out, captured, speed, index, retain
+):
+    """Differentiate a single selected loss, without a batch reduction."""
+    sl = slice(index, index + 1)
+    out = read_output(batch_out, sl)
+    target = getattr(row, NT)
+    label = ReadStatus.ZERO_NT if target == 0 else ReadStatus.POLY_PRESENT
+    device = speed.device
     length = out.length
     valid = length.valid_mask
     prediction = length.length_nt
@@ -124,13 +157,13 @@ def one_gradient(model, tag, row, data, criterion, device):
         gate[valid].double().sum().item() - getattr(row, tag + "_gate_frames")
     )
     check(
-        set(captured) == set(modules)
-        and valid.sum().item() == row.valid_frames
+        valid.sum().item() == row.valid_frames
         and drift <= 0.01
         and gate_drift <= 0.01
         and call == getattr(row, tag + "_status"),
         f"{tag} native drift: length {drift:.6g} nt, Gate {gate_drift:.6g} frames, "
-        f"status {call} vs {getattr(row, tag + '_status')}",
+        f"status {call} vs {getattr(row, tag + '_status')}, "
+        f"group={row.group}, pair={row.pair}, batch={len(speed)}, slot={index}",
     )
     terms = criterion(
         out,
@@ -140,14 +173,24 @@ def one_gradient(model, tag, row, data, criterion, device):
     )
     loss = terms["weighted_length_loss"]
     check(terms["length_examples"].item() == 1, "missing length target")
-    activations = [prediction, *(captured[k] for k in modules)]
+    activations = [batch_out.length.length_nt, *captured]
     grads = torch.autograd.grad(
-        loss, [*activations, *chain.from_iterable(params.values())]
+        loss,
+        [*activations, *chain.from_iterable(params.values())],
+        retain_graph=retain,
     )
-    dy, dz, dtcn, dlast = grads[:4]
+    check(
+        all(
+            not torch.count_nonzero(g[:index])
+            and not torch.count_nonzero(g[index + 1 :])
+            for g in grads[:4]
+        ),
+        "gradient crossed a read boundary",
+    )
+    dy, dz, dtcn, dlast = (g[sl] for g in grads[:4])
     dz = dz.squeeze(-1)
     config = model.length_head.integral_config
-    scale = config.poly_stride / speed.clamp(*config.s_local_clamp)
+    scale = config.poly_stride / speed[sl].clamp(*config.s_local_clamp)
     expected = dy * scale * length.frame_rate * gate * (1 - gate) * valid
     check(
         torch.allclose(dz, expected, atol=1e-12, rtol=1e-5)
@@ -179,6 +222,8 @@ def one_gradient(model, tag, row, data, criterion, device):
         model=tag,
         group=row.group,
         pair=row.pair,
+        forward_batch=len(speed),
+        batch_slot=index,
         nominal_length_nt=target,
         quality_tier=row.quality_tier,
         samples=row.samples,
@@ -197,7 +242,10 @@ def gradients(job, model, tag, raw, device):
     """Enable only required parameter gradients temporarily, restoring flags on exit."""
     criterion = PolyAuxiliaryLoss(PolyLossWeights(**job.plan["loss"]))
     rows = job.gradients
-    _, params = gradient_groups(model)
+    modules, params = gradient_groups(model)
+    batch = job.plan["batch"]
+    order = job.selected.index.get_indexer(rows.index)
+    check(batch > 0 and (order >= 0).all(), "invalid gradient batch or read order")
     check(
         not model.training and not any(p.requires_grad for p in model.parameters()),
         "expected frozen evaluation model",
@@ -207,13 +255,29 @@ def gradients(job, model, tag, raw, device):
         for p in chain.from_iterable(params.values()):
             stack.callback(p.requires_grad_, False)
             p.requires_grad_(True)
-        for i, row in enumerate(rows.itertuples(), 1):
-            k = job.selected.index.get_loc(row.Index)
-            record = one_gradient(model, tag, row, raw[k : k + 1], criterion, device)
-            record["above_training_cap"] = record[NT] > job.controls[tag]["cap_nt"]
-            results.append(record)
-            if i % 16 == 0 or i == len(rows):
-                print(tag, "length gradients", i, "/", len(rows))
+        for start in range(0, len(rows), batch):
+            sl = slice(start, start + batch)
+            block = rows.iloc[sl]
+            out, captured, speed = batch_forward(
+                model, modules, raw[order[sl]], block, device, batch
+            )
+            for index, row in enumerate(block.itertuples()):
+                record = one_gradient(
+                    model,
+                    tag,
+                    row,
+                    criterion,
+                    params,
+                    out,
+                    captured,
+                    speed,
+                    index,
+                    index + 1 < len(block),
+                )
+                record["above_training_cap"] = record[NT] > job.controls[tag]["cap_nt"]
+                results.append(record)
+            del out, captured
+            print(tag, "length gradients", len(results), "/", len(rows))
     check(
         all(not p.requires_grad and p.grad is None for p in model.parameters()),
         "residual parameter gradients",
