@@ -126,10 +126,14 @@ def edits(rows, x, heads, upstream, mode, seed):
 
 
 def flank(rows, x, heads, size, layout):
-    """Add the same contiguous head fragment left, right or split at the midpoint."""
-    check(size in (SIZE // 2, SIZE) and layout in LAYOUTS, "invalid flank")
-    left = {"left": size, "right": 0, "both": size // 2}[layout]
-    check(left % (2 * GRID) == 0, "phase mismatch")
+    """Split one head fragment by layout name or an explicit left sample count."""
+    if isinstance(layout, int):
+        left = layout
+    else:
+        check(size in (SIZE // 2, SIZE) and layout in LAYOUTS, "invalid flank")
+        left = {"left": size, "right": 0, "both": size // 2}[layout]
+    check(0 <= left <= size and 0 < size <= SIZE, "invalid flank")
+    check(left % (2 * GRID) == size % (2 * GRID) == 0, "phase mismatch")
     y = x.copy()
     sizes = rows.samples.to_numpy(copy=True)
     for i, row in enumerate(rows.itertuples()):

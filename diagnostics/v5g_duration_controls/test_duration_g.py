@@ -149,7 +149,16 @@ def test_all(tmp_path, monkeypatch):
 
     assert read("p0_summary").used.eq(1).all()
     assert len(read("p1_reads")) == 6
-    assert read("p2_summary").used.eq(1).all()
+    summary = read("p2_summary")
+    assert summary.used.eq(1).all()
+    # The fixture's D4 speed is 12 raw samples/nt, independent of encoder stride.
+    rows = read("p2_reads")
+    assert rows.loc[~rows.supported, ["added_nt", "response"]].isna().all().all()
+    for data in (rows[rows.supported], summary):
+        expected_nt = data.added_samples / 12.0
+        assert set(expected_nt) == {24.0, 48.0}
+        assert np.allclose(data.added_nt, expected_nt)
+        assert np.allclose(data.response, data.delta_nt / expected_nt)
     assert len(read("p3_ranked")) == 256
     assert len(read("p4_reads")) == 20
     assert read("p5_summary").used.eq(1).all()

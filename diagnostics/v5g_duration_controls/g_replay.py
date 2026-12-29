@@ -103,18 +103,20 @@ def background(model, rows, x, heads, base, speed, size, layout):
             original = mass(
                 base.frames[i], row.nt_per_unit, row.samples, row.left, row.right
             )
+            # size counts raw samples, whereas nt_per_unit is per encoder frame.
+            added_nt = (size / GRID) * row.nt_per_unit
             rec.update(
-                added_nt=size * row.nt_per_unit,
+                added_nt=added_nt,
                 background_nt=outside,
                 retained_delta_nt=fixed - base.values[i],
                 platform_delta_nt=platform - original,
-                response=rec["delta_nt"] / (size * row.nt_per_unit),
+                response=rec["delta_nt"] / added_nt,
             )
         yield rec
 
 
-def channel_probe(model, rows, base, changed, cuts, speed):
-    """Zero or restore each projection output channel on original prefix frames only."""
+def channel_probe(model, rows, base, changed, cuts, speed, *, groups=None):
+    """Intervene on single channels or restore specified groups on the prefix."""
     head = model.length_head
 
     def projected(obs):
@@ -150,13 +152,20 @@ def channel_probe(model, rows, base, changed, cuts, speed):
 
     results = [measure(new), measure(torch.where(before[..., None], old, new))]
     keys = [("unchanged", -1), ("restore_all", -1)]
-    for arm in ("zero_one", "restore_one"):
-        for c in range(new.size(2)):
-            h = new.clone()
-            target = old[:, :, c] if arm == "restore_one" else 0.0
-            h[:, :, c] = torch.where(before, target, new[:, :, c])
-            results.append(measure(h))
-            keys.append((arm, c))
+    if groups is None:
+        for arm in ("zero_one", "restore_one"):
+            for c in range(new.size(2)):
+                h = new.clone()
+                target = old[:, :, c] if arm == "restore_one" else 0.0
+                h[:, :, c] = torch.where(before, target, new[:, :, c])
+                results.append(measure(h))
+                keys.append((arm, c))
+    else:
+        for key, indices in groups.items():
+            mask = torch.zeros(new.size(2), dtype=torch.bool, device=new.device)
+            mask[indices] = True
+            results.append(measure(torch.where(before[..., None] & mask, old, new)))
+            keys.append(("restore_group", key))
     values = torch.stack(results).cpu().numpy().astype(float)
     check(
         np.isfinite(values).all()
@@ -214,13 +223,16 @@ def patch_tensor(prior, current, cuts, counts, side):
     return torch.where(take[..., None], prior.roll(offset, dims=1), current)
 
 
-def transformer_probe(model, rows, y, n, speed, base, changed, old, cuts):
+def transformer_probe(
+    model, rows, y, n, speed, base, changed, old, cuts, *, layers=None
+):
     """Restore activations at one layer and measure prefix recovery."""
     enc = model.basecaller.encoder
     stack = list(enc.transformer_encoder.children())
     check(len(stack) >= 4, "need at least four Transformer layers")
-    modules = {"conv": enc.conv}
-    for k in sorted({1, 2, 3, 4, len(stack)}):
+    modules = {"conv": enc.conv} if layers is None else {}
+    for k in sorted({1, 2, 3, 4, len(stack)} if layers is None else layers):
+        check(1 <= k <= len(stack), "missing Transformer layer")
         modules[f"transformer_{k:02d}"] = stack[k - 1]
     counts = rows.valid_frames.to_numpy()
     for name, module in modules.items():

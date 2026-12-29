@@ -49,6 +49,13 @@ bash "$diag" p5 --source "$src" --name "$name-p5" --run
 P0–P2 的 `delta_nt` 为干预减原预测，P3–P4 为干预减未修补的延长预测。
 `n` 为原总数，`used` 为实际参与汇总数，布尔字段均值是比例。
 
+P2 的 `added_samples` 按原始采样点计。逐 read 先算等效时长
+`added_nt = added_samples / clip(s_local, 4, 60)`，再算
+`response = delta_nt / added_nt`，最后分别取均值。等效时长不代表增加了真实 Poly。
+版本 `74d127a` 将采样点误作编码帧。解读该版的 `p2_reads.tsv` 和
+`p2_summary.tsv` 时，将 `added_nt` 除以 6、`response` 乘以 6 即可。
+原始预测、贡献分解和状态不受影响，无需重新回放。
+
 | 项目 | 操作和重点 |
 |---|---|
 | P0 等时长替换 | `head_center` 用同一 read 的参考头部真实 576 samples 替换平台中心。另以 `head_tiled` 平铺这段信号覆盖整段匹配平台，以 `upstream` 替换为以该头部窗口末端结束的等长连续上游信号。前两项支持 190 条，第三项 189 条。比较 `inside_delta_nt`、`outside_delta_nt`、`within5`、`new_zero`。长上游区间只有头部窗口经过参考核验，平铺可引入周期性。 |
